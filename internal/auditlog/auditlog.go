@@ -1,0 +1,157 @@
+// Copyright 2026 Packet Boats
+// SPDX-License-Identifier: Apache-2.0
+
+// Package auditlog keeps the actions the Agent takes on its own, such as
+// blocking a device whose budget slice expired while offline, and reports
+// them to the control plane once it can (design 12.4: "恢复后补报"). Every
+// event has a sequence number, so a resend is stored once.
+package auditlog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
+	"github.com/packet-boats/catboat-agent/internal/clock"
+	"github.com/packet-boats/catboat-agent/internal/state"
+)
+
+// maxQueued bounds the queue while offline; the oldest events go first.
+const maxQueued = 10000
+
+type Event struct {
+	Seq          uint64         `json:"seq"`
+	At           time.Time      `json:"at"`
+	Action       string         `json:"action"`
+	ResourceType string         `json:"resource_type"`
+	ResourceID   string         `json:"resource_id"`
+	Outcome      string         `json:"outcome"`
+	Reason       string         `json:"reason,omitempty"`
+	Payload      map[string]any `json:"payload,omitempty"`
+}
+
+type file struct {
+	NextSeq uint64  `json:"next_seq"`
+	Queue   []Event `json:"queue"`
+	Dropped uint64  `json:"dropped,omitempty"`
+}
+
+type Log struct {
+	Dir string
+	Log *slog.Logger
+
+	mu    sync.Mutex
+	f     *file
+	added chan struct{}
+}
+
+func (l *Log) path() string { return filepath.Join(l.Dir, "audit-queue.json") }
+
+func (l *Log) load() {
+	if l.f != nil {
+		return
+	}
+	l.f = &file{NextSeq: 1}
+	if err := state.ReadJSON(l.path(), l.f); err != nil && !errors.Is(err, os.ErrNotExist) {
+		l.Log.Error("audit queue unreadable; starting a new one", "err", err)
+	}
+	if l.f.NextSeq == 0 {
+		l.f.NextSeq = 1
+	}
+	l.added = make(chan struct{}, 1)
+}
+
+// Add records an event and returns its sequence number.
+func (l *Log) Add(action, resourceType, resourceID, outcome, reason string, payload map[string]any) uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.load()
+	ev := Event{Seq: l.f.NextSeq, At: clock.Now().UTC(), Action: action, ResourceType: resourceType,
+		ResourceID: resourceID, Outcome: outcome, Reason: reason, Payload: payload}
+	l.f.NextSeq++
+	l.f.Queue = append(l.f.Queue, ev)
+	if len(l.f.Queue) > maxQueued {
+		l.f.Dropped += uint64(len(l.f.Queue) - maxQueued)
+		l.f.Queue = l.f.Queue[len(l.f.Queue)-maxQueued:]
+	}
+	if err := state.WriteJSON(l.path(), l.f, 0o600); err != nil {
+		l.Log.Error("could not save the audit queue", "err", err)
+	}
+	l.Log.Info("local audit event", "action", action, "resource", resourceID, "reason", reason)
+	select {
+	case l.added <- struct{}{}:
+	default:
+	}
+	return ev.Seq
+}
+
+func (l *Log) pending(max int) []Event {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.load()
+	n := min(len(l.f.Queue), max)
+	return append([]Event(nil), l.f.Queue[:n]...)
+}
+
+func (l *Log) ack(through uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	i := 0
+	for i < len(l.f.Queue) && l.f.Queue[i].Seq <= through {
+		i++
+	}
+	if i == 0 {
+		return
+	}
+	l.f.Queue = l.f.Queue[i:]
+	state.WriteJSON(l.path(), l.f, 0o600)
+}
+
+// Report sends queued events on the ReportAudit stream until ctx ends or the
+// stream fails.
+func (l *Log) Report(ctx context.Context, client agentv1.AgentControlClient) error {
+	l.mu.Lock()
+	l.load()
+	added := l.added
+	l.mu.Unlock()
+	st, err := client.ReportAudit(ctx)
+	if err != nil {
+		return err
+	}
+	for {
+		batch := l.pending(200)
+		if len(batch) == 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-added:
+				continue
+			case <-time.After(30 * time.Second):
+				continue
+			}
+		}
+		msg := &agentv1.AgentAuditBatch{}
+		for _, e := range batch {
+			p, _ := json.Marshal(e.Payload)
+			msg.Events = append(msg.Events, &agentv1.AgentAuditEvent{AgentSeq: e.Seq, OccurredAt: timestamppb.New(e.At),
+				Action: e.Action, ResourceType: e.ResourceType, ResourceId: e.ResourceID, Outcome: e.Outcome,
+				Reason: e.Reason, PayloadJson: string(p)})
+		}
+		if err := st.Send(msg); err != nil {
+			return err
+		}
+		ack, err := st.Recv()
+		if err != nil {
+			return err
+		}
+		l.ack(ack.AckedThroughSequence)
+	}
+}

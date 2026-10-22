@@ -150,7 +150,9 @@ type AgentControlClient interface {
 	Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentEnvelope, ControllerEnvelope], error)
 	FetchArtifact(ctx context.Context, in *FetchArtifactRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ArtifactChunk], error)
 	RenewCertificate(ctx context.Context, in *RenewCertificateRequest, opts ...grpc.CallOption) (*RenewCertificateResponse, error)
-	// M2 and M3. The control plane answers Unimplemented until then.
+	// Usage and audit each have their own stream so that heartbeats and
+	// deployments never queue behind a usage backlog. Every batch is
+	// acknowledged after it is stored; the Agent trims its queue only then.
 	ReportUsage(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[UsageSnapshotBatch, UsageAck], error)
 	ReportAudit(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentAuditBatch, AuditAck], error)
 }
@@ -240,7 +242,9 @@ type AgentControlServer interface {
 	Connect(grpc.BidiStreamingServer[AgentEnvelope, ControllerEnvelope]) error
 	FetchArtifact(*FetchArtifactRequest, grpc.ServerStreamingServer[ArtifactChunk]) error
 	RenewCertificate(context.Context, *RenewCertificateRequest) (*RenewCertificateResponse, error)
-	// M2 and M3. The control plane answers Unimplemented until then.
+	// Usage and audit each have their own stream so that heartbeats and
+	// deployments never queue behind a usage backlog. Every batch is
+	// acknowledged after it is stored; the Agent trims its queue only then.
 	ReportUsage(grpc.BidiStreamingServer[UsageSnapshotBatch, UsageAck]) error
 	ReportAudit(grpc.BidiStreamingServer[AgentAuditBatch, AuditAck]) error
 	mustEmbedUnimplementedAgentControlServer()

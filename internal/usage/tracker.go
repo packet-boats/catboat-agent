@@ -1,0 +1,276 @@
+// Copyright 2026 Packet Boats
+// SPDX-License-Identifier: Apache-2.0
+
+package usage
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
+)
+
+// tracker follows the API Service connection stream of the running engine.
+// It is used for enforcement only: closing a removed user's connections
+// (design 7.3 rule 5), per-second budget counting and max_ips_per_device.
+// Billing always comes from SSM.
+type tracker struct {
+	svc *Service
+
+	mu      sync.Mutex
+	parent  context.Context
+	cancel  context.CancelFunc
+	api     singbox.API
+	conns   map[string]*conn
+	routes  map[string]string // inbound tag -> route instance
+	ingress map[string]bool
+	audited map[string]time.Time // credential|source -> last audit
+}
+
+type conn struct {
+	info singbox.ConnInfo
+	src  string // address, or /64 for IPv6 (design 4.7)
+	seen time.Time
+}
+
+func (t *tracker) run(ctx context.Context) {
+	t.mu.Lock()
+	t.parent = ctx
+	t.mu.Unlock()
+	<-ctx.Done()
+}
+
+// restart follows a newly started engine.
+func (t *tracker) restart(v singbox.View) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.cancel != nil {
+		t.cancel()
+		t.cancel = nil
+	}
+	t.conns = map[string]*conn{}
+	t.routes = map[string]string{}
+	t.ingress = map[string]bool{}
+	if t.audited == nil {
+		t.audited = map[string]time.Time{}
+	}
+	if v.Release == nil || !v.HasAPI {
+		return
+	}
+	for _, in := range v.Release.ManagedInbounds {
+		t.routes[in.InboundTag] = in.RouteInstanceID
+		t.ingress[in.InboundTag] = in.Ingress
+	}
+	parent := t.parent
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	t.cancel, t.api = cancel, v.API
+	go t.follow(ctx, v.API)
+}
+
+func (t *tracker) follow(ctx context.Context, api singbox.API) {
+	for ctx.Err() == nil {
+		err := api.SubscribeConnections(ctx, time.Second, t.event, t.reset)
+		if ctx.Err() != nil {
+			return
+		}
+		t.svc.Log.Debug("connection stream ended; resubscribing", "err", err)
+		t.reset()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (t *tracker) reset() {
+	t.mu.Lock()
+	t.conns = map[string]*conn{}
+	t.mu.Unlock()
+}
+
+func sourceKey(addr string) string {
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil {
+		a, err := netip.ParseAddr(addr)
+		if err != nil {
+			return addr
+		}
+		ap = netip.AddrPortFrom(a, 0)
+	}
+	a := ap.Addr().Unmap()
+	if a.Is6() {
+		p, _ := a.Prefix(64)
+		return p.String()
+	}
+	return a.String()
+}
+
+func (t *tracker) event(ev singbox.ConnEvent) {
+	switch ev.Type {
+	case 0: // new
+		if ev.Conn == nil {
+			return
+		}
+		t.mu.Lock()
+		if _, dup := t.conns[ev.ID]; dup {
+			t.mu.Unlock()
+			return
+		}
+		c := &conn{info: *ev.Conn, src: sourceKey(ev.Conn.Source), seen: time.Now()}
+		t.conns[ev.ID] = c
+		check := t.ingress[c.info.Inbound] && c.info.User != ""
+		t.mu.Unlock()
+		if check {
+			t.checkSources(c.info.User)
+		}
+	case 1: // update
+		t.mu.Lock()
+		c := t.conns[ev.ID]
+		var user, route string
+		if c != nil && t.ingress[c.info.Inbound] {
+			user, route = c.info.User, t.routes[c.info.Inbound]
+		}
+		t.mu.Unlock()
+		if user != "" {
+			t.svc.eventBytes(user, route, ev.UpDelta+ev.DownDelta)
+		}
+	case 2: // closed
+		t.mu.Lock()
+		delete(t.conns, ev.ID)
+		t.mu.Unlock()
+	}
+}
+
+// checkSources keeps a device within max_ips_per_device on this Host: the
+// sources that appeared last are closed, and each closing is audited
+// (design 7.4, test 16).
+func (t *tracker) checkSources(user string) {
+	limit := t.svc.maxIPs(user)
+	if limit == 0 {
+		return
+	}
+	t.mu.Lock()
+	type srcInfo struct {
+		key   string
+		first int64
+		ids   []string
+	}
+	by := map[string]*srcInfo{}
+	for id, c := range t.conns {
+		if c.info.User != user || !t.ingress[c.info.Inbound] {
+			continue
+		}
+		first := c.info.CreatedAt
+		if first == 0 {
+			first = c.seen.UnixMilli()
+		}
+		si := by[c.src]
+		if si == nil {
+			si = &srcInfo{key: c.src, first: first}
+			by[c.src] = si
+		}
+		si.first = min(si.first, first)
+		si.ids = append(si.ids, id)
+	}
+	api := t.api
+	t.mu.Unlock()
+	if len(by) <= int(limit) {
+		return
+	}
+	var srcs []*srcInfo
+	for _, si := range by {
+		srcs = append(srcs, si)
+	}
+	sort.Slice(srcs, func(i, j int) bool { return srcs[i].first < srcs[j].first })
+	for _, si := range srcs[limit:] {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		for _, id := range si.ids {
+			if err := api.CloseConnection(ctx, id); err != nil {
+				t.svc.Log.Warn("could not close a connection over max_ips_per_device", "connection", id, "err", err)
+			}
+		}
+		cancel()
+		t.mu.Lock()
+		key := user + "|" + si.key
+		last := t.audited[key]
+		if time.Since(last) > time.Minute {
+			t.audited[key] = time.Now()
+		}
+		t.mu.Unlock()
+		if time.Since(last) > time.Minute {
+			t.svc.Audit.Add("device.max_ips.exceeded", "credential", user, "succeeded", "max_ips_per_device",
+				map[string]any{"limit": limit, "sources": len(by), "closed_source": si.key, "closed_connections": len(si.ids)})
+		}
+		t.svc.Log.Info("closed connections over max_ips_per_device", "credential", user, "source", si.key, "limit", limit)
+	}
+}
+
+// closeUser closes every tracked connection of user on an inbound and
+// returns how many it closed. A second pass a moment later catches
+// connections whose events had not arrived yet.
+func (t *tracker) closeUser(ctx context.Context, api singbox.API, tag, user string) int {
+	n := t.closeOnce(ctx, api, tag, user)
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		t.closeOnce(cctx, api, tag, user)
+	}()
+	return n
+}
+
+func (t *tracker) closeOnce(ctx context.Context, api singbox.API, tag, user string) int {
+	t.mu.Lock()
+	var ids []string
+	for id, c := range t.conns {
+		if c.info.Inbound == tag && c.info.User == user {
+			ids = append(ids, id)
+		}
+	}
+	t.mu.Unlock()
+	for _, id := range ids {
+		if err := api.CloseConnection(ctx, id); err != nil {
+			t.svc.Log.Warn("could not close a connection", "connection", id, "err", err)
+		}
+	}
+	return len(ids)
+}
+
+func (s *Service) maxIPs(cred string) uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.st.Users[cred].MaxIPs
+}
+
+// Close closes the open connections of the given devices on every ingress
+// inbound, and the given connections, on request of the control plane.
+func (s *Service) Close(ctx context.Context, creds, ids []string) (int, error) {
+	n := 0
+	err := s.engine.WithSSM(func(v singbox.View) error {
+		if !v.HasAPI || v.Release == nil {
+			return errors.New("the running engine has no API service")
+		}
+		for _, cred := range creds {
+			for _, in := range v.Release.ManagedInbounds {
+				if in.Ingress {
+					n += s.trk.closeUser(ctx, v.API, in.InboundTag, cred)
+				}
+			}
+		}
+		for _, id := range ids {
+			if err := v.API.CloseConnection(ctx, id); err == nil {
+				n++
+			}
+		}
+		return nil
+	})
+	return n, err
+}

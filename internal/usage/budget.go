@@ -1,0 +1,234 @@
+// Copyright 2026 Packet Boats
+// SPDX-License-Identifier: Apache-2.0
+
+package usage
+
+import (
+	"context"
+	"time"
+
+	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
+	"github.com/packet-boats/catboat-agent/internal/clock"
+)
+
+// A budget slice is a device's ceiling at this Host for one period (design
+// 7.4). The Agent enforces it without the control plane: it counts quota
+// bytes per second from connection events, recalibrates against SSM every
+// 10 seconds, and blocks the device here when the count reaches the ceiling
+// or the slice passes valid_until.
+
+type budgetSet struct {
+	IssuedRevision uint64            `json:"issued_revision"`
+	Slices         map[string]*slice `json:"slices"` // by credential
+}
+
+type slice struct {
+	ID         string    `json:"id"`
+	Credential string    `json:"credential"`
+	Period     string    `json:"period"`
+	Ceiling    int64     `json:"ceiling"`
+	Base       int64     `json:"base"` // the control plane's count when issued
+	ValidFrom  time.Time `json:"valid_from"`
+	ValidUntil time.Time `json:"valid_until"`
+	Next       *slice    `json:"next,omitempty"`
+}
+
+// lowMark is the remaining amount at which the Agent asks for a rebalance.
+const lowMark = 4 << 20
+
+func toSlice(b *agentv1.QuotaBudget) *slice {
+	if b == nil {
+		return nil
+	}
+	return &slice{ID: b.BudgetId, Credential: b.CredentialId, Period: b.Period, Ceiling: b.Bytes, Base: b.UsedBytes,
+		ValidFrom: b.ValidFrom.AsTime(), ValidUntil: b.ValidUntil.AsTime(), Next: toSlice(b.NextPeriod)}
+}
+
+// current returns the slice that applies at t; ok is false for a device
+// without a hard limit.
+func (s *Service) current(cred string, t time.Time) (*slice, bool) {
+	if s.st.Budgets == nil {
+		return nil, false
+	}
+	b := s.st.Budgets.Slices[cred]
+	if b == nil {
+		return nil, false
+	}
+	if b.Next != nil && !t.Before(b.Next.ValidFrom) {
+		return b.Next, true
+	}
+	return b, true
+}
+
+func (s *Service) used(cred, period string) int64 {
+	return s.st.Used[cred][period]
+}
+
+// addUsed counts quota bytes against the period that was current at at.
+func (s *Service) addUsed(cred string, at time.Time, n int64) {
+	b, ok := s.current(cred, at)
+	if !ok || n == 0 {
+		return
+	}
+	if s.st.Used[cred] == nil {
+		s.st.Used[cred] = map[string]int64{}
+	}
+	s.st.Used[cred][b.Period] += n
+}
+
+// ApplyBudgets replaces all slices (QuotaBudgetUpdate) and answers with what
+// the Agent holds.
+func (s *Service) ApplyBudgets(ctx context.Context, u *agentv1.QuotaBudgetUpdate) *agentv1.BudgetStatus {
+	s.mu.Lock()
+	set := &budgetSet{IssuedRevision: u.IssuedRevision, Slices: map[string]*slice{}}
+	keep := map[string]map[string]bool{}
+	for _, b := range u.Budgets {
+		sl := toSlice(b)
+		set.Slices[sl.Credential] = sl
+		for p := sl; p != nil; p = p.Next {
+			if s.st.Used[p.Credential] == nil {
+				s.st.Used[p.Credential] = map[string]int64{}
+			}
+			if s.st.Used[p.Credential][p.Period] < p.Base {
+				s.st.Used[p.Credential][p.Period] = p.Base
+			}
+			if keep[p.Credential] == nil {
+				keep[p.Credential] = map[string]bool{}
+			}
+			keep[p.Credential][p.Period] = true
+		}
+	}
+	// Forget counts of periods no slice refers to any more.
+	for cred, per := range s.st.Used {
+		for p := range per {
+			if !keep[cred][p] {
+				delete(per, p)
+			}
+		}
+		if len(per) == 0 {
+			delete(s.st.Used, cred)
+		}
+	}
+	s.st.Budgets = set
+	s.save()
+	s.mu.Unlock()
+	s.enforce(ctx)
+	return s.Status()
+}
+
+// Status reports every slice the Agent holds.
+func (s *Service) Status() *agentv1.BudgetStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := clock.Now()
+	st := &agentv1.BudgetStatus{}
+	if s.st.Budgets == nil {
+		return st
+	}
+	st.IssuedRevision = s.st.Budgets.IssuedRevision
+	for cred := range s.st.Budgets.Slices {
+		b, _ := s.current(cred, now)
+		used := s.used(cred, b.Period) + s.pending[cred]
+		st.Budgets = append(st.Budgets, &agentv1.BudgetUse{BudgetId: b.ID, CredentialId: cred, Period: b.Period,
+			UsedBytes: used, Exhausted: used >= b.Ceiling, Expired: !now.Before(b.ValidUntil)})
+	}
+	return st
+}
+
+// computeBlocked lists the devices the local policy blocks at now, with the
+// reason. The caller holds s.mu.
+func (s *Service) computeBlocked(now time.Time) map[string]string {
+	out := map[string]string{}
+	for cred, m := range s.st.Users {
+		if m.ExpiresAt != nil && !now.Before(*m.ExpiresAt) {
+			out[cred] = "expired"
+		}
+	}
+	if s.st.Budgets != nil {
+		for cred := range s.st.Budgets.Slices {
+			if _, ok := out[cred]; ok {
+				continue
+			}
+			b, _ := s.current(cred, now)
+			switch {
+			case !now.Before(b.ValidUntil):
+				out[cred] = "budget_expired"
+			case s.used(cred, b.Period)+s.pending[cred] >= b.Ceiling:
+				out[cred] = "quota_exhausted"
+			}
+		}
+	}
+	return out
+}
+
+// eventBytes counts quota bytes from a connection update (per second), so a
+// slice runs out within about a second, not at the next SSM reading.
+func (s *Service) eventBytes(cred, route string, raw int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.current(cred, clock.Now())
+	if !ok {
+		return
+	}
+	s.pending[cred] += raw * s.factor(route) / 1000
+	used := s.used(cred, b.Period) + s.pending[cred]
+	if used >= b.Ceiling || b.Ceiling-used < lowMark {
+		s.kick()
+	}
+}
+
+// enforce re-evaluates the local policy and applies a change to the running
+// users at once.
+func (s *Service) enforce(ctx context.Context) {
+	s.mu.Lock()
+	now := clock.Now()
+	nb := s.computeBlocked(now)
+	changed := len(nb) != len(s.blocked)
+	for cred, reason := range nb {
+		if s.blocked[cred] == reason {
+			continue
+		}
+		changed = true
+		s.Log.Info("device blocked at this Host", "credential", cred, "reason", reason)
+		if reason == "budget_expired" {
+			b, _ := s.current(cred, now)
+			key := "budget_expired/" + b.ID
+			if !s.st.Audited[key] {
+				s.st.Audited[key] = true
+				s.Audit.Add("quota.budget.expired", "credential", cred, "succeeded", "valid_until passed",
+					map[string]any{"budget_id": b.ID, "period": b.Period, "valid_until": b.ValidUntil.UTC().Format(time.RFC3339)})
+			}
+		}
+	}
+	for cred := range s.blocked {
+		if _, ok := nb[cred]; !ok {
+			changed = true
+			s.Log.Info("device unblocked at this Host", "credential", cred)
+		}
+	}
+	s.blocked = nb
+	low := false
+	if s.st.Budgets != nil {
+		for cred := range s.st.Budgets.Slices {
+			b, _ := s.current(cred, now)
+			rem := b.Ceiling - s.used(cred, b.Period) - s.pending[cred]
+			if _, blocked := nb[cred]; !blocked && rem < max((b.Ceiling-b.Base)/4, lowMark) && now.Sub(s.lowSentAt[cred]) > 15*time.Second {
+				s.lowSentAt[cred] = now
+				low = true
+			}
+		}
+	}
+	if changed {
+		s.save()
+	}
+	fn := s.statusFn
+	s.mu.Unlock()
+	if changed {
+		if err := s.engine.Resync(ctx); err != nil {
+			s.Log.Warn("could not apply the local policy to the engine", "err", err)
+		}
+	}
+	if (changed || low) && fn != nil {
+		fn(s.Status())
+	}
+}

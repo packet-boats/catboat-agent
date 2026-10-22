@@ -109,39 +109,19 @@ func (s SSM) Delete(ctx context.Context, name string) error {
 	return err
 }
 
-// Sync makes the endpoint's users equal to want (name -> uPSK). Users that are
-// already present with the same key are left alone, because deleting and
-// re-adding a user resets its counters (design 7.3 rule 10).
-func (s SSM) Sync(ctx context.Context, want map[string]string) error {
-	have, err := s.Users(ctx)
-	if err != nil {
-		return err
-	}
-	present := map[string]string{}
-	for _, u := range have {
-		present[u.Username] = u.UPSK
-	}
-	for name, psk := range want {
-		cur, ok := present[name]
-		switch {
-		case !ok:
-			if err := s.Add(ctx, name, psk); err != nil {
-				return err
-			}
-		case cur != "" && cur != psk:
-			if err := s.Update(ctx, name, psk); err != nil {
-				return err
-			}
-		}
-	}
-	for name := range present {
-		if _, ok := want[name]; !ok {
-			if err := s.Delete(ctx, name); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+// SSMStats is GET /server/v1/stats: per-user cumulative bytes since the user
+// was added (decrypted payload, both directions).
+type SSMStats struct {
+	UplinkBytes   int64     `json:"uplinkBytes"`
+	DownlinkBytes int64     `json:"downlinkBytes"`
+	Users         []SSMUser `json:"users"`
+}
+
+// Stats reads the counters. It never asks for clearing (design 7.3 rule 4).
+func (s SSM) Stats(ctx context.Context) (SSMStats, error) {
+	var v SSMStats
+	err := s.do(ctx, http.MethodGet, "/stats", nil, &v)
+	return v, err
 }
 
 // API is a minimal client for the sing-box API Service. It only knows method
@@ -218,4 +198,150 @@ func (a API) CloseConnection(ctx context.Context, id string) error {
 	in := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), id)
 	_, err := a.invoke(ctx, "CloseConnection", in)
 	return err
+}
+
+// ConnEvent is one entry of the API Service connection stream.
+type ConnEvent struct {
+	Type      int // 0 new, 1 update, 2 closed
+	ID        string
+	Conn      *ConnInfo // set on new and closed
+	UpDelta   int64     // update: bytes since the previous update
+	DownDelta int64
+}
+
+// ConnInfo is the part of a tracked connection the Agent uses.
+type ConnInfo struct {
+	ID            string
+	Inbound       string
+	Source        string // "address:port" of the client
+	Destination   string
+	User          string // the SSM username, i.e. the credential ID
+	CreatedAt     int64  // Unix milliseconds
+	UplinkTotal   int64
+	DownlinkTotal int64
+}
+
+// SubscribeConnections follows the connection stream with the given update
+// interval and calls fn for every event, until the stream or ctx ends. reset
+// is called when the engine starts a fresh listing.
+func (a API) SubscribeConnections(ctx context.Context, interval time.Duration, fn func(ConnEvent), reset func()) error {
+	cc, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", a.Port),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.ForceCodec(rawCodec{})))
+	if err != nil {
+		return err
+	}
+	defer cc.Close()
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+a.Secret)
+	st, err := cc.NewStream(ctx, &grpc.StreamDesc{ServerStreams: true}, startedService+"SubscribeConnections")
+	if err != nil {
+		return err
+	}
+	req := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), uint64(interval))
+	if err := st.SendMsg(&req); err != nil {
+		return err
+	}
+	if err := st.CloseSend(); err != nil {
+		return err
+	}
+	for {
+		var msg []byte
+		if err := st.RecvMsg(&msg); err != nil {
+			return err
+		}
+		// A reset comes with the full listing in the same message, so it is
+		// applied before that message's events.
+		fields(msg, func(num protowire.Number, val uint64, _ []byte) {
+			if num == 2 && val != 0 && reset != nil {
+				reset()
+			}
+		})
+		fields(msg, func(num protowire.Number, _ uint64, b []byte) {
+			if num == 1 {
+				fn(parseEvent(b))
+			}
+		})
+	}
+}
+
+func parseEvent(b []byte) ConnEvent {
+	var ev ConnEvent
+	fields(b, func(num protowire.Number, val uint64, s []byte) {
+		switch num {
+		case 1:
+			ev.Type = int(val)
+		case 2:
+			ev.ID = string(s)
+		case 3:
+			c := parseConn(s)
+			ev.Conn = &c
+		case 4:
+			ev.UpDelta = int64(val)
+		case 5:
+			ev.DownDelta = int64(val)
+		}
+	})
+	if ev.Conn != nil && ev.ID == "" {
+		ev.ID = ev.Conn.ID
+	}
+	return ev
+}
+
+func parseConn(b []byte) ConnInfo {
+	var c ConnInfo
+	fields(b, func(num protowire.Number, val uint64, s []byte) {
+		switch num {
+		case 1:
+			c.ID = string(s)
+		case 2:
+			c.Inbound = string(s)
+		case 6:
+			c.Source = string(s)
+		case 7:
+			c.Destination = string(s)
+		case 10:
+			c.User = string(s)
+		case 12:
+			c.CreatedAt = int64(val)
+		case 16:
+			c.UplinkTotal = int64(val)
+		case 17:
+			c.DownlinkTotal = int64(val)
+		}
+	})
+	return c
+}
+
+// fields walks one protobuf message; val is set for varints, b for
+// length-delimited fields.
+func fields(msg []byte, fn func(num protowire.Number, val uint64, b []byte)) {
+	for len(msg) > 0 {
+		num, typ, n := protowire.ConsumeTag(msg)
+		if n < 0 {
+			return
+		}
+		msg = msg[n:]
+		switch typ {
+		case protowire.VarintType:
+			v, m := protowire.ConsumeVarint(msg)
+			if m < 0 {
+				return
+			}
+			fn(num, v, nil)
+			msg = msg[m:]
+		case protowire.BytesType:
+			v, m := protowire.ConsumeBytes(msg)
+			if m < 0 {
+				return
+			}
+			fn(num, 0, v)
+			msg = msg[m:]
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, msg)
+			if m < 0 {
+				return
+			}
+			msg = msg[m:]
+		}
+	}
 }

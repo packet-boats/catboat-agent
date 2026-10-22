@@ -30,11 +30,55 @@ import (
 // ManagedInbound and PathCheck mirror the protocol messages so that a release
 // can be restored after an Agent restart without the control plane.
 type ManagedInbound struct {
-	InboundTag string            `json:"inbound_tag"`
-	SSMPath    string            `json:"ssm_path"`
-	SSMPort    uint32            `json:"ssm_port"`
-	Users      map[string]string `json:"users"` // credential ID -> uPSK
+	InboundTag      string            `json:"inbound_tag"`
+	SSMPath         string            `json:"ssm_path"`
+	SSMPort         uint32            `json:"ssm_port"`
+	Users           map[string]string `json:"users"` // credential ID -> uPSK
+	RouteInstanceID string            `json:"route_instance_id,omitempty"`
+	Ingress         bool              `json:"ingress,omitempty"`
 }
+
+func (in ManagedInbound) ssm() SSM { return SSM{Port: in.SSMPort, Path: in.SSMPath} }
+
+// Hooks lets the Agent's metering and local policy take part in every change
+// to the SSM user lists (design 7.3 rules 3, 5 and 10). The driver calls them
+// while it holds the SSM lock, so they must not call WithSSM or Resync.
+type Hooks interface {
+	// Effective narrows the users the control plane wants on an inbound to
+	// those the Agent's local policy allows now (expiry, budget slices).
+	Effective(in ManagedInbound, users map[string]string) map[string]string
+	// BeforeAdd runs before a user is added: the add starts a new counter
+	// generation.
+	BeforeAdd(in ManagedInbound, name string)
+	// BeforeRemove runs before a user is deleted, to take its final snapshot;
+	// deleting a user discards its counters.
+	BeforeRemove(ctx context.Context, v View, in ManagedInbound, name string)
+	// AfterRemove runs after a user is deleted, to close its open
+	// connections; the SSM delete does not close them.
+	AfterRemove(ctx context.Context, v View, in ManagedInbound, name string)
+	// BeforeStop runs before a planned stop or restart, to take final
+	// snapshots.
+	BeforeStop(ctx context.Context, v View)
+	// Started runs once an engine is up and its users are back.
+	Started(v View)
+}
+
+// View is what is running, as the hooks and WithSSM see it.
+type View struct {
+	Release   *Release
+	StartedAt int64 // GetStartedAt in Unix milliseconds
+	API       API
+	HasAPI    bool
+}
+
+type noHooks struct{}
+
+func (noHooks) Effective(_ ManagedInbound, u map[string]string) map[string]string { return u }
+func (noHooks) BeforeAdd(ManagedInbound, string)                                  {}
+func (noHooks) BeforeRemove(context.Context, View, ManagedInbound, string)        {}
+func (noHooks) AfterRemove(context.Context, View, ManagedInbound, string)         {}
+func (noHooks) BeforeStop(context.Context, View)                                  {}
+func (noHooks) Started(View)                                                      {}
 
 type PathCheck struct {
 	RouteInstanceID     string `json:"route_instance_id"`
@@ -66,19 +110,33 @@ func (e *StepError) Error() string { return e.Code + ": " + e.Detail }
 type Driver struct {
 	StateDir string
 	Log      *slog.Logger
+	Hooks    Hooks
+
+	// ssmMu is held while users are added or removed and while counters are
+	// read, so a reading always belongs to the generation it is filed under.
+	ssmMu sync.Mutex
 
 	mu        sync.Mutex
 	cmd       *exec.Cmd
+	adopted   int // engine left running by an earlier Agent process
 	exited    chan struct{}
 	running   *Release
 	startedAt int64
 	stopping  bool
 }
 
+func (d *Driver) hooks() Hooks {
+	if d.Hooks == nil {
+		return noHooks{}
+	}
+	return d.Hooks
+}
+
 func (d *Driver) releasesDir() string { return filepath.Join(d.StateDir, "releases") }
 func (d *Driver) currentLink() string { return filepath.Join(d.StateDir, "current") }
 func (d *Driver) lkgLink() string     { return filepath.Join(d.StateDir, "lkg") }
 func (d *Driver) usersFile() string   { return filepath.Join(d.StateDir, "users.json") }
+func (d *Driver) pidFile() string     { return filepath.Join(d.StateDir, "engine.pid") }
 
 func releaseName(rev uint64, digest string) string {
 	if len(digest) > 12 {
@@ -247,7 +305,10 @@ func (d *Driver) restoreLKG(ctx context.Context) error {
 	return d.restart(ctx, rel, users)
 }
 
-// Resume starts whatever "current" points to after an Agent restart.
+// Resume continues whatever "current" points to after an Agent restart. An
+// engine that kept running while the Agent was down is adopted, not
+// restarted: its counters and GetStartedAt stay, so usage continues in the
+// same epoch and nobody is disconnected (design 7.3 rule 2).
 func (d *Driver) Resume(ctx context.Context) error {
 	target, err := os.Readlink(d.currentLink())
 	if err != nil {
@@ -261,18 +322,178 @@ func (d *Driver) Resume(ctx context.Context) error {
 	if err != nil {
 		users = usersOf(rel)
 	}
+	if pid := d.survivor(rel); pid > 0 {
+		if err := d.adopt(ctx, rel, pid, users); err == nil {
+			return nil
+		} else {
+			d.Log.Warn("could not adopt the running engine; restarting it", "pid", pid, "err", err)
+		}
+	}
 	return d.restart(ctx, rel, users)
+}
+
+type pidRecord struct {
+	PID    int    `json:"pid"`
+	Binary string `json:"binary"`
+}
+
+// survivor returns the PID of an engine started by an earlier Agent process
+// for this release, if it is still alive.
+func (d *Driver) survivor(rel *Release) int {
+	var rec pidRecord
+	if state.ReadJSON(d.pidFile(), &rec) != nil || rec.PID <= 0 {
+		return 0
+	}
+	if syscall.Kill(rec.PID, 0) != nil {
+		return 0
+	}
+	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", rec.PID))
+	if err != nil {
+		return 0
+	}
+	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
+	if len(args) == 0 || args[0] != d.binary(rel.EngineVersion) || rec.Binary != args[0] {
+		return 0
+	}
+	return rec.PID
+}
+
+func (d *Driver) adopt(ctx context.Context, rel *Release, pid int, users map[string]map[string]string) error {
+	d.ssmMu.Lock()
+	defer d.ssmMu.Unlock()
+	exited := make(chan struct{})
+	d.mu.Lock()
+	d.cmd, d.adopted, d.exited, d.running, d.stopping, d.startedAt = nil, pid, exited, rel, false, 0
+	d.mu.Unlock()
+	go d.watch(pid, exited)
+	if err := d.waitReady(ctx, rel, nil, exited); err != nil {
+		return err
+	}
+	if api, ok := apiOf(filepath.Join(d.currentLink(), "config.json")); ok {
+		at, err := api.StartedAt(ctx)
+		if err != nil {
+			return err
+		}
+		d.mu.Lock()
+		d.startedAt = at
+		d.mu.Unlock()
+	}
+	v := d.view()
+	for _, in := range rel.ManagedInbounds {
+		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, users[in.InboundTag])); err != nil {
+			return err
+		}
+	}
+	d.Log.Info("adopted the running engine", "pid", pid, "revision", rel.Revision)
+	d.hooks().Started(v)
+	return nil
+}
+
+// watch follows an adopted engine, which is not this process's child.
+func (d *Driver) watch(pid int, exited chan struct{}) {
+	for syscall.Kill(pid, 0) == nil {
+		time.Sleep(500 * time.Millisecond)
+	}
+	close(exited)
+	d.mu.Lock()
+	unexpected := d.adopted == pid && !d.stopping
+	rel := d.running
+	d.mu.Unlock()
+	if unexpected && rel != nil {
+		d.restartAfterExit(rel, errors.New("adopted engine exited"))
+	}
 }
 
 // Running returns the running release, if any.
 func (d *Driver) Running() (*Release, int, int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	pid := 0
+	pid := d.adopted
 	if d.cmd != nil && d.cmd.Process != nil {
 		pid = d.cmd.Process.Pid
 	}
 	return d.running, pid, d.startedAt
+}
+
+func (d *Driver) view() View {
+	d.mu.Lock()
+	v := View{Release: d.running, StartedAt: d.startedAt}
+	d.mu.Unlock()
+	if v.Release != nil {
+		v.API, v.HasAPI = apiOf(filepath.Join(d.currentLink(), "config.json"))
+	}
+	return v
+}
+
+// WithSSM runs fn with what is running while no user is added or removed.
+func (d *Driver) WithSSM(fn func(v View) error) error {
+	d.ssmMu.Lock()
+	defer d.ssmMu.Unlock()
+	return fn(d.view())
+}
+
+// Resync applies the current local policy to the running users, for example
+// after a budget slice ran out or a device expired.
+func (d *Driver) Resync(ctx context.Context) error {
+	d.ssmMu.Lock()
+	defer d.ssmMu.Unlock()
+	v := d.view()
+	if v.Release == nil {
+		return nil
+	}
+	users, err := d.loadUsers()
+	if err != nil {
+		users = usersOf(v.Release)
+	}
+	for _, in := range v.Release.ManagedInbounds {
+		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, users[in.InboundTag])); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncInbound makes an inbound's SSM users equal to want (name -> uPSK).
+// Users already present with the same key are left alone, because re-adding
+// a user resets its counters (design 7.3 rule 10). Removal follows rule 5:
+// final snapshot, delete, then close the user's open connections. The caller
+// holds ssmMu.
+func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, want map[string]string) error {
+	ssm := in.ssm()
+	have, err := ssm.Users(ctx)
+	if err != nil {
+		return err
+	}
+	present := map[string]string{}
+	for _, u := range have {
+		present[u.Username] = u.UPSK
+	}
+	h := d.hooks()
+	for name := range present {
+		if _, ok := want[name]; ok {
+			continue
+		}
+		h.BeforeRemove(ctx, v, in, name)
+		if err := ssm.Delete(ctx, name); err != nil {
+			return err
+		}
+		h.AfterRemove(ctx, v, in, name)
+	}
+	for name, psk := range want {
+		cur, ok := present[name]
+		switch {
+		case !ok:
+			h.BeforeAdd(in, name)
+			if err := ssm.Add(ctx, name, psk); err != nil {
+				return err
+			}
+		case cur != "" && cur != psk:
+			if err := ssm.Update(ctx, name, psk); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // LKGRevision returns the revision of last-known-good, or 0.
@@ -291,38 +512,34 @@ func (d *Driver) LKGRevision() uint64 {
 // SetUser adds or removes one user on the running release's managed inbounds
 // and remembers it for the next engine start.
 func (d *Driver) SetUser(ctx context.Context, inboundTags []string, name, psk string, remove bool) error {
-	d.mu.Lock()
-	rel := d.running
-	d.mu.Unlock()
-	if rel == nil {
+	d.ssmMu.Lock()
+	defer d.ssmMu.Unlock()
+	v := d.view()
+	if v.Release == nil {
 		return &StepError{Code: "not_running", Detail: "no release is running"}
 	}
 	users, err := d.loadUsers()
 	if err != nil {
-		users = usersOf(rel)
+		users = usersOf(v.Release)
 	}
 	tags := map[string]bool{}
 	for _, t := range inboundTags {
 		tags[t] = true
 	}
-	for _, in := range rel.ManagedInbounds {
+	for _, in := range v.Release.ManagedInbounds {
 		if len(tags) > 0 && !tags[in.InboundTag] {
 			continue
 		}
 		if users[in.InboundTag] == nil {
 			users[in.InboundTag] = map[string]string{}
 		}
-		ssm := SSM{Port: in.SSMPort, Path: in.SSMPath}
 		if remove {
 			delete(users[in.InboundTag], name)
-			if err := ssm.Delete(ctx, name); err != nil {
-				return err
-			}
 		} else {
 			users[in.InboundTag][name] = psk
-			if err := ssm.Sync(ctx, users[in.InboundTag]); err != nil {
-				return err
-			}
+		}
+		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, users[in.InboundTag])); err != nil {
+			return err
 		}
 	}
 	return d.saveUsers(users)
@@ -331,28 +548,28 @@ func (d *Driver) SetUser(ctx context.Context, inboundTags []string, name, psk st
 // SyncUsers replaces the users of the given managed inbounds on the running
 // release and remembers them for the next engine start.
 func (d *Driver) SyncUsers(ctx context.Context, want map[string]map[string]string) error {
-	d.mu.Lock()
-	rel := d.running
-	d.mu.Unlock()
-	if rel == nil {
+	d.ssmMu.Lock()
+	defer d.ssmMu.Unlock()
+	v := d.view()
+	if v.Release == nil {
 		return &StepError{Code: "not_running", Detail: "no release is running"}
 	}
 	users, err := d.loadUsers()
 	if err != nil {
-		users = usersOf(rel)
+		users = usersOf(v.Release)
 	}
 	var missing []string
 	for tag, set := range want {
 		found := false
-		for _, in := range rel.ManagedInbounds {
+		for _, in := range v.Release.ManagedInbounds {
 			if in.InboundTag != tag {
 				continue
 			}
 			found = true
-			if err := (SSM{Port: in.SSMPort, Path: in.SSMPath}).Sync(ctx, set); err != nil {
+			users[tag] = set
+			if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, set)); err != nil {
 				return err
 			}
-			users[tag] = set
 		}
 		if !found {
 			missing = append(missing, tag)
@@ -369,11 +586,17 @@ func (d *Driver) SyncUsers(ctx context.Context, want map[string]map[string]strin
 
 // restart stops the engine, starts it with rel and re-adds the managed users
 // before returning, because every start leaves managed inbounds empty
-// (design 7.3 rule 3, 5.4).
+// (design 7.3 rule 3, 5.4). A planned stop takes final snapshots first.
 func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map[string]string) error {
+	d.ssmMu.Lock()
+	defer d.ssmMu.Unlock()
+	if prev := d.view(); prev.Release != nil {
+		d.hooks().BeforeStop(ctx, prev)
+	}
 	d.stop()
 	cfg := filepath.Join(d.currentLink(), "config.json")
-	cmd := exec.Command(d.binary(rel.EngineVersion), "run", "-c", cfg, "-D", d.StateDir)
+	bin := d.binary(rel.EngineVersion)
+	cmd := exec.Command(bin, "run", "-c", cfg, "-D", d.StateDir)
 	logf, err := os.OpenFile(filepath.Join(d.StateDir, "engine.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -384,28 +607,22 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 		logf.Close()
 		return err
 	}
+	state.WriteJSON(d.pidFile(), pidRecord{PID: cmd.Process.Pid, Binary: bin}, 0o600)
 	exited := make(chan struct{})
 	d.mu.Lock()
-	d.cmd, d.exited, d.running, d.stopping, d.startedAt = cmd, exited, rel, false, 0
+	d.cmd, d.adopted, d.exited, d.running, d.stopping, d.startedAt = cmd, 0, exited, rel, false, 0
 	d.mu.Unlock()
 	go d.wait(cmd, exited, logf)
 
-	if err := d.waitReady(ctx, rel, cmd, exited); err != nil {
+	fail := func(err error) error {
 		d.stop()
 		d.mu.Lock()
 		d.running = nil
 		d.mu.Unlock()
 		return err
 	}
-	for _, in := range rel.ManagedInbounds {
-		ssm := SSM{Port: in.SSMPort, Path: in.SSMPath}
-		if err := ssm.Sync(ctx, users[in.InboundTag]); err != nil {
-			d.stop()
-			d.mu.Lock()
-			d.running = nil
-			d.mu.Unlock()
-			return fmt.Errorf("re-add users on %s: %w", in.InboundTag, err)
-		}
+	if err := d.waitReady(ctx, rel, cmd, exited); err != nil {
+		return fail(err)
 	}
 	if api, ok := apiOf(cfg); ok {
 		if at, err := api.StartedAt(ctx); err == nil {
@@ -414,6 +631,13 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 			d.mu.Unlock()
 		}
 	}
+	v := d.view()
+	for _, in := range rel.ManagedInbounds {
+		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, users[in.InboundTag])); err != nil {
+			return fail(fmt.Errorf("re-add users on %s: %w", in.InboundTag, err))
+		}
+	}
+	d.hooks().Started(v)
 	return nil
 }
 
@@ -441,7 +665,7 @@ func (d *Driver) waitReady(ctx context.Context, rel *Release, cmd *exec.Cmd, exi
 		}
 		if ready {
 			for _, in := range rel.ManagedInbounds {
-				if !(SSM{Port: in.SSMPort, Path: in.SSMPath}).Ready(ctx) {
+				if !in.ssm().Ready(ctx) {
 					ready = false
 					break
 				}
@@ -480,7 +704,17 @@ func (d *Driver) wait(cmd *exec.Cmd, exited chan struct{}, logf *os.File) {
 	if !unexpected || rel == nil {
 		return
 	}
-	d.Log.Warn("engine exited unexpectedly, restarting", "err", err)
+	d.restartAfterExit(rel, err)
+}
+
+// restartAfterExit restarts an engine that exited on its own. Its counters
+// since the last poll are lost (design 7.3 rule 7: at most one interval,
+// never counted twice).
+func (d *Driver) restartAfterExit(rel *Release, cause error) {
+	d.Log.Warn("engine exited unexpectedly, restarting", "err", cause)
+	d.mu.Lock()
+	d.running = nil // nothing to snapshot: the counters went with the process
+	d.mu.Unlock()
 	time.Sleep(time.Second)
 	users, uerr := d.loadUsers()
 	if uerr != nil {
@@ -493,10 +727,13 @@ func (d *Driver) wait(cmd *exec.Cmd, exited chan struct{}, logf *os.File) {
 
 func (d *Driver) stop() {
 	d.mu.Lock()
-	cmd, exited := d.cmd, d.exited
+	cmd, exited, pid := d.cmd, d.exited, d.adopted
 	d.stopping = true
 	d.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
+	if cmd != nil && cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
+	if pid == 0 {
 		return
 	}
 	select {
@@ -504,17 +741,27 @@ func (d *Driver) stop() {
 		return
 	default:
 	}
-	syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	syscall.Kill(-pid, syscall.SIGTERM)
 	select {
 	case <-exited:
 	case <-time.After(5 * time.Second):
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		syscall.Kill(-pid, syscall.SIGKILL)
 		<-exited
 	}
+	os.Remove(d.pidFile())
 }
 
-// Shutdown stops the engine when the Agent exits.
-func (d *Driver) Shutdown() { d.stop() }
+// Shutdown stops the engine when the Agent exits, after final snapshots.
+func (d *Driver) Shutdown() {
+	d.ssmMu.Lock()
+	defer d.ssmMu.Unlock()
+	if v := d.view(); v.Release != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		d.hooks().BeforeStop(ctx, v)
+		cancel()
+	}
+	d.stop()
+}
 
 func (d *Driver) saveUsers(u map[string]map[string]string) error {
 	return state.WriteJSON(d.usersFile(), u, 0o600)

@@ -25,19 +25,22 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
+	"github.com/packet-boats/catboat-agent/internal/auditlog"
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 	"github.com/packet-boats/catboat-agent/internal/enroll"
 	"github.com/packet-boats/catboat-agent/internal/facts"
 	"github.com/packet-boats/catboat-agent/internal/identity"
 	"github.com/packet-boats/catboat-agent/internal/probe"
 	"github.com/packet-boats/catboat-agent/internal/state"
+	"github.com/packet-boats/catboat-agent/internal/usage"
 )
 
 // HeartbeatInterval is how often the Agent reports while connected.
 const HeartbeatInterval = 15 * time.Second
 
 // capabilities are the controller messages this Agent handles.
-var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users"}
+var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
+	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips"}
 
 type Agent struct {
 	StateDir      string
@@ -45,6 +48,11 @@ type Agent struct {
 	SourceAddress string
 	TrustedKeys   []ed25519.PublicKey
 	Log           *slog.Logger
+	// MeterInterfaces are the interfaces metered as hop_interface; empty
+	// means every interface except lo.
+	MeterInterfaces []string
+	// ChaosUsage makes usage reporting reorder and repeat batches (lab only).
+	ChaosUsage bool
 
 	dir     *state.Dir
 	ids     identity.Store
@@ -57,6 +65,8 @@ type Agent struct {
 	work    chan *agentv1.ControllerEnvelope
 	stateMu sync.Mutex
 	dep     *state.Deployment
+	usage   *usage.Service
+	audit   *auditlog.Log
 }
 
 func (a *Agent) Run(ctx context.Context) error {
@@ -73,13 +83,26 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.dep, err = a.dir.LoadDeployment(); err != nil {
 		return err
 	}
-	a.driver = &singbox.Driver{StateDir: a.StateDir, Log: a.Log}
+	a.audit = &auditlog.Log{Dir: a.StateDir, Log: a.Log}
+	a.usage = &usage.Service{StateDir: a.StateDir, Log: a.Log, Audit: a.audit, Interfaces: a.MeterInterfaces, Chaos: a.ChaosUsage}
+	a.driver = &singbox.Driver{StateDir: a.StateDir, Log: a.Log, Hooks: a.usage}
+	if err := a.usage.Open(a.driver); err != nil {
+		return err
+	}
+	a.usage.OnBudgetStatus(func(st *agentv1.BudgetStatus) {
+		// Unsolicited: a slice ran low or the local policy changed (7.4).
+		if err := a.send(&agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Budgets{Budgets: st}}); err != nil {
+			a.Log.Debug("budget status not sent", "err", err)
+		}
+	})
 	defer a.driver.Shutdown()
 
 	// Keep serving the last configuration while the control plane is away.
 	if err := a.driver.Resume(ctx); err != nil {
 		a.Log.Error("could not resume the current release", "err", err)
 	}
+
+	go a.usage.Run(ctx)
 
 	a.work = make(chan *agentv1.ControllerEnvelope, 64)
 	go a.worker(ctx)
@@ -144,6 +167,8 @@ func (a *Agent) session(ctx context.Context) error {
 	if err := a.heartbeat(); err != nil {
 		return err
 	}
+	go a.report(sctx, "usage", func() error { return a.usage.Report(sctx, client) })
+	go a.report(sctx, "audit", func() error { return a.audit.Report(sctx, client) })
 	go func() {
 		t := time.NewTicker(HeartbeatInterval)
 		defer t.Stop()
@@ -172,6 +197,21 @@ func (a *Agent) session(ctx context.Context) error {
 		case a.work <- msg:
 		default:
 			a.Log.Warn("command queue full; dropping command, the control plane will resend", "operation", msg.OperationId)
+		}
+	}
+}
+
+// report keeps one reporting stream up for the life of a control session.
+func (a *Agent) report(ctx context.Context, what string, run func() error) {
+	for ctx.Err() == nil {
+		err := run()
+		if ctx.Err() != nil {
+			return
+		}
+		a.Log.Warn("report stream ended; retrying", "stream", what, "err", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(2*time.Second + time.Duration(rand.Int64N(int64(time.Second)))):
 		}
 	}
 }
@@ -330,6 +370,7 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 		return a.nodeProbes(ctx, b.Probes)
 	case *agentv1.ControllerEnvelope_SyncUsers:
 		start := time.Now()
+		a.usage.SetUsers(b.SyncUsers.Inbounds)
 		want := map[string]map[string]string{}
 		for _, in := range b.SyncUsers.Inbounds {
 			set := map[string]string{}
@@ -343,6 +384,21 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 			ack.Result, ack.ErrorDetail = agentv1.Result_RESULT_FAILED, err.Error()
 		}
 		ack.LatencyMs = time.Since(start).Milliseconds()
+		return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Enforcement{Enforcement: ack}}
+	case *agentv1.ControllerEnvelope_Budgets:
+		st := a.usage.ApplyBudgets(ctx, b.Budgets)
+		return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Budgets{Budgets: st}}
+	case *agentv1.ControllerEnvelope_Policy:
+		a.usage.SetPolicy(b.Policy)
+		return nil
+	case *agentv1.ControllerEnvelope_Close:
+		start := time.Now()
+		n, err := a.usage.Close(ctx, b.Close.CredentialIds, b.Close.ConnectionIds)
+		ack := &agentv1.EnforcementAck{Result: agentv1.Result_RESULT_OK, LatencyMs: time.Since(start).Milliseconds()}
+		if err != nil {
+			ack.Result, ack.ErrorDetail = agentv1.Result_RESULT_FAILED, err.Error()
+		}
+		a.Log.Info("closed connections on request", "connections", n)
 		return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Enforcement{Enforcement: ack}}
 	default:
 		// A message this Agent does not know: say so and keep the stream up.
@@ -406,12 +462,14 @@ func (a *Agent) fetch(ctx context.Context, name, sum string, w io.Writer) error 
 func (a *Agent) prepare(ctx context.Context, p *agentv1.PrepareDeployment) *agentv1.AgentEnvelope {
 	rel := singbox.Release{Revision: p.Revision, ConfigDigest: p.ConfigDigest, EngineVersion: p.EngineVersion}
 	for _, in := range p.ManagedInbounds {
-		mi := singbox.ManagedInbound{InboundTag: in.InboundTag, SSMPath: in.SsmPath, SSMPort: in.SsmPort, Users: map[string]string{}}
+		mi := singbox.ManagedInbound{InboundTag: in.InboundTag, SSMPath: in.SsmPath, SSMPort: in.SsmPort, Users: map[string]string{},
+			RouteInstanceID: in.RouteInstanceId, Ingress: in.Ingress}
 		for _, u := range in.Users {
 			mi.Users[u.Name] = u.UserPsk
 		}
 		rel.ManagedInbounds = append(rel.ManagedInbounds, mi)
 	}
+	a.usage.SetUsers(p.ManagedInbounds)
 	for _, c := range p.PathChecks {
 		rel.PathChecks = append(rel.PathChecks, singbox.PathCheck{
 			RouteInstanceID: c.RouteInstanceId, SocksAddress: c.SocksAddress,
@@ -480,7 +538,8 @@ func (a *Agent) credentials(ctx context.Context, c *agentv1.CredentialChange) *a
 	case agentv1.CredentialChange_ADD, agentv1.CredentialChange_RESUME:
 		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, c.UserPsk, false)
 	case agentv1.CredentialChange_REVOKE, agentv1.CredentialChange_SUSPEND:
-		// M2 adds closing existing connections after the delete (design 7.3 rule 5).
+		// The removal takes a final snapshot, deletes the user and closes
+		// its open connections (design 7.3 rule 5).
 		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, "", true)
 	default:
 		err = errors.New("unknown action")

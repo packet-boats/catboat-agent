@@ -30,7 +30,9 @@ service AgentControl {
   rpc Connect(stream AgentEnvelope) returns (stream ControllerEnvelope);
   rpc FetchArtifact(FetchArtifactRequest) returns (stream ArtifactChunk);
   rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
-  // M2 and M3. The control plane answers Unimplemented until then.
+  // Usage and audit each have their own stream so that heartbeats and
+  // deployments never queue behind a usage backlog. Every batch is
+  // acknowledged after it is stored; the Agent trims its queue only then.
   rpc ReportUsage(stream UsageSnapshotBatch) returns (stream UsageAck);
   rpc ReportAudit(stream AgentAuditBatch) returns (stream AuditAck);
 }
@@ -174,7 +176,21 @@ message ProbeResult {
   int64 latency_ms = 7;
 }
 
-message BudgetStatus {}
+// BudgetStatus answers a QuotaBudgetUpdate and is also sent on its own when a
+// slice runs low, so the control plane can rebalance before it runs out.
+message BudgetStatus {
+  uint64 issued_revision = 1;                // of the update the Agent holds
+  repeated BudgetUse budgets = 2;
+}
+
+message BudgetUse {
+  string budget_id = 1;
+  string credential_id = 2;
+  string period = 3;
+  int64 used_bytes = 4;                      // quota bytes used at this Host in the period, as the Agent counts them
+  bool exhausted = 5;
+  bool expired = 6;                          // past valid_until
+}
 
 message Unsupported {
   uint32 field_number = 1;
@@ -216,11 +232,19 @@ message ManagedInbound {
   string ssm_path = 2;                       // e.g. "/ingress-r1"
   uint32 ssm_port = 3;
   repeated ManagedUser users = 4;
+  string route_instance_id = 5;
+  bool ingress = 6;                          // subscriber devices: metered as subscriber_ingress
 }
 
 message ManagedUser {
   string name = 1;                           // credential ID; the SSM username
   string user_psk = 2;                       // base64
+  // The Agent removes the user at this time on its own, also while it is
+  // offline (design 12.4: expiry runs on the local clock).
+  google.protobuf.Timestamp expires_at = 3;
+  // Distinct source addresses one device may hold open at once on this Host
+  // (IPv4 by address, IPv6 by /64); 0 means no limit (design 7.4).
+  uint32 max_ips = 4;
 }
 
 // PathCheck: dial the echo endpoint through a local probe inbound and compare
@@ -264,6 +288,10 @@ message QuotaBudgetUpdate {
   repeated QuotaBudget budgets = 2;
 }
 
+// QuotaBudget is one slice: a device's budget at this Host for one period.
+// bytes is a ceiling on the device's quota bytes at this Host counted from
+// the start of the period, so it already includes what the Host has used:
+// the Agent blocks the device here once its own count reaches it.
 message QuotaBudget {
   string budget_id = 1;
   string credential_id = 2;
@@ -273,6 +301,7 @@ message QuotaBudget {
   google.protobuf.Timestamp valid_until = 6; // the Agent stops drawing from it after this
   map<string, uint32> charge_factor_milli = 7; // route instance -> factor, in thousandths
   QuotaBudget next_period = 8;               // sent in the last 72 hours of a period
+  int64 used_bytes = 9;                      // the control plane's count at this Host when issued; the Agent never counts less
 }
 
 message CredentialChange {
@@ -312,7 +341,15 @@ message NodeProbe {
 
 message EngineSwitch {}
 
-message PolicySnapshot {}
+// PolicySnapshot carries the settings the Agent needs to meter and enforce on
+// its own: day and period boundaries, and the factors that turn raw bytes
+// into quota bytes (1.0: always 1000).
+message PolicySnapshot {
+  string billing_timezone = 1;               // IANA name, e.g. "Asia/Shanghai"
+  uint32 period_anchor_day = 2;              // 1-28
+  uint64 charge_policy_rev = 3;
+  map<string, uint32> charge_factor_milli = 4; // route instance -> factor; missing means 1000
+}
 
 message FetchArtifactRequest {
   string name = 1;                           // as named in the manifest
@@ -325,15 +362,66 @@ message ArtifactChunk {
   int64 total_size = 3;
 }
 
-message UsageSnapshotBatch {}
+message UsageSnapshotBatch {
+  uint64 batch_id = 1;
+  repeated UsageSnapshot snapshots = 2;
+  uint64 queued_after = 3;                   // snapshots still queued after this batch; 0: the backlog is sent
+}
+
+// UsageSnapshot is a cumulative, monotonic counter reading (design 7.3).
+// (meter_id, source.instance_id, sequence) is unique; within one source
+// instance the totals never go down. Repeats and reordering are harmless.
+message UsageSnapshot {
+  string meter_id = 1;                       // the Agent's key for the meter, stable across restarts
+  string meter_class = 2;                    // subscriber_ingress, hop_interface
+  string credential_id = 3;                  // subscriber_ingress
+  string route_instance_id = 4;              // subscriber_ingress
+  string interface = 5;                      // hop_interface
+  UsageSource source = 6;
+  uint64 sequence = 7;
+  google.protobuf.Timestamp interval_end = 8;
+  int64 uplink_bytes_total = 9;              // towards the device's destination (hop_interface: received)
+  int64 downlink_bytes_total = 10;           // towards the device (hop_interface: sent)
+  int64 charged_uplink_bytes_total = 11;     // quota bytes in this source instance (design 7.7)
+  int64 charged_downlink_bytes_total = 12;
+  uint64 charge_policy_rev = 13;
+  uint64 config_revision = 14;
+  bool boundary = 15;                        // taken at a day or period boundary; kept when the queue is compacted
+}
+
+message UsageSource {
+  string kind = 1;                           // ssm-api, proc-net-dev
+  // ssm-api: "<GetStartedAt>:<generation>"; the generation counts every SSM
+  // add of the user, because a re-added user's counters start at 0 while
+  // GetStartedAt stays the same (design 7.3 rule 10).
+  string instance_id = 2;
+  google.protobuf.Timestamp started_at = 3;
+}
 
 message UsageAck {
   string meter_id = 1;
   string source_instance_id = 2;
   uint64 acked_through_sequence = 3;
+  uint64 batch_id = 4;                       // every snapshot of this batch is stored
 }
 
-message AgentAuditBatch {}
+message AgentAuditBatch {
+  repeated AgentAuditEvent events = 1;
+}
+
+// AgentAuditEvent is an action the Agent took on its own, such as closing a
+// connection over max_ips_per_device or blocking a device whose budget slice
+// expired while offline. agent_seq makes resends harmless.
+message AgentAuditEvent {
+  uint64 agent_seq = 1;
+  google.protobuf.Timestamp occurred_at = 2;
+  string action = 3;                         // e.g. quota.budget.expired, device.max_ips.exceeded
+  string resource_type = 4;
+  string resource_id = 5;
+  string outcome = 6;                        // succeeded, failed
+  string reason = 7;
+  string payload_json = 8;                   // no secrets
+}
 
 message AuditAck {
   uint64 acked_through_sequence = 1;

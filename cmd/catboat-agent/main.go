@@ -13,8 +13,11 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	_ "time/tzdata" // billing time zones also in minimal containers
 
+	"github.com/packet-boats/catboat-agent/internal/clock"
 	"github.com/packet-boats/catboat-agent/internal/control"
 	"github.com/packet-boats/catboat-agent/internal/enroll"
 	"github.com/packet-boats/catboat-agent/manifest"
@@ -66,13 +69,23 @@ func main() {
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		dir := fs.String("state-dir", defaultStateDir, "state directory")
 		src := fs.String("source-address", "", "local address to connect from (optional)")
+		meter := fs.String("meter-interfaces", "", "comma-separated interfaces metered as hop_interface (default: all but lo)")
+		devClock := fs.String("dev-clock-file", "", "development only: file holding a clock offset such as +26h")
 		fs.Parse(os.Args[2:])
+		if *devClock != "" {
+			clock.UseOffsetFile(*devClock)
+			log.Warn("development clock is on; business time follows the offset file", "file", *devClock)
+		}
 		keys, err := manifest.ParsePublicKeys(trustedManifestKeys)
 		if err != nil {
 			log.Error("bad built-in manifest keys", "err", err)
 			os.Exit(1)
 		}
-		a := &control.Agent{StateDir: *dir, Version: version, SourceAddress: *src, TrustedKeys: keys, Log: log}
+		a := &control.Agent{StateDir: *dir, Version: version, SourceAddress: *src, TrustedKeys: keys, Log: log,
+			ChaosUsage: os.Getenv("CATBOAT_LAB_CHAOS") == "usage"}
+		if *meter != "" {
+			a.MeterInterfaces = strings.Split(*meter, ",")
+		}
 		if err := a.Run(ctx); err != nil {
 			log.Error("agent stopped", "err", err)
 			os.Exit(1)

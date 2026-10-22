@@ -1,0 +1,534 @@
+// Copyright 2026 Packet Boats
+// SPDX-License-Identifier: Apache-2.0
+
+// Package usage meters subscriber traffic at the ingress and enforces the
+// limits the Agent must keep on its own: local budget slices, expiry and
+// max_ips_per_device (design 7.2-7.4, 12.4).
+//
+// Counters come from the SSM API every 10 seconds. They are cumulative per
+// user and reset whenever a user is re-added or the engine restarts, so each
+// reading is filed under a source instance made of the engine's GetStartedAt
+// and the user's add generation (7.3 rules 2 and 10). The Agent turns readings
+// into monotonic snapshots, persists them and reports them until the control
+// plane acknowledges them; the control plane counts each byte once.
+package usage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+
+	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
+	"github.com/packet-boats/catboat-agent/internal/auditlog"
+	"github.com/packet-boats/catboat-agent/internal/clock"
+	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
+	"github.com/packet-boats/catboat-agent/internal/state"
+)
+
+// Interval is the SSM polling period (design 7.2: at most one interval is
+// lost when the engine crashes).
+const Interval = 10 * time.Second
+
+// maxQueue is the length at which the snapshot queue is compacted. Snapshots
+// are cumulative, so dropping the ones between two kept snapshots of the same
+// source loses no bytes (7.3 rule 8); boundary snapshots are always kept.
+const maxQueue = 5000
+
+// Engine is what the service needs from the sing-box driver.
+type Engine interface {
+	WithSSM(fn func(v singbox.View) error) error
+	Resync(ctx context.Context) error
+}
+
+type Service struct {
+	StateDir   string
+	Log        *slog.Logger
+	Audit      *auditlog.Log
+	Interfaces []string // hop_interface meters; empty: every interface except lo
+	// Chaos makes the reporter shuffle and repeat batches (lab test 5 only).
+	Chaos bool
+
+	engine Engine
+
+	mu        sync.Mutex
+	st        *persisted
+	pending   map[string]int64 // credential -> quota bytes seen in connection events since its last SSM reading
+	blocked   map[string]string
+	kickc     chan struct{}
+	queued    chan struct{}
+	lowSentAt map[string]time.Time
+	statusFn  func(*agentv1.BudgetStatus)
+	trk       *tracker
+}
+
+type persisted struct {
+	// Generations counts SSM adds per "<inbound tag>/<credential>".
+	Generations map[string]uint64  `json:"generations"`
+	Sources     map[string]*source `json:"sources"` // meter key -> current source instance
+	Queue       []snapshot         `json:"queue"`
+	NextBatch   uint64             `json:"next_batch"`
+	Policy      policy             `json:"policy"`
+	Users       map[string]meta    `json:"users"` // credential -> limits from the control plane
+	Budgets     *budgetSet         `json:"budgets,omitempty"`
+	// Used is quota bytes per credential and period at this Host.
+	Used map[string]map[string]int64 `json:"used"`
+	// Audited remembers local audit events that must be written only once.
+	Audited map[string]bool `json:"audited"`
+}
+
+type source struct {
+	Instance  string `json:"instance"`
+	StartedAt int64  `json:"started_at"`
+	Seq       uint64 `json:"seq"`
+	Up        int64  `json:"up"`
+	Down      int64  `json:"down"`
+	CUp       int64  `json:"cup"`
+	CDown     int64  `json:"cdown"`
+	RemUp     int64  `json:"rem_up,omitempty"` // remainders of the factor conversion
+	RemDown   int64  `json:"rem_down,omitempty"`
+}
+
+type snapshot struct {
+	MeterID    string    `json:"meter_id"`
+	Class      string    `json:"class"`
+	Credential string    `json:"credential,omitempty"`
+	Route      string    `json:"route,omitempty"`
+	Interface  string    `json:"interface,omitempty"`
+	Kind       string    `json:"kind"`
+	Instance   string    `json:"instance"`
+	StartedAt  int64     `json:"started_at"`
+	Seq        uint64    `json:"seq"`
+	At         time.Time `json:"at"`
+	Up         int64     `json:"up"`
+	Down       int64     `json:"down"`
+	CUp        int64     `json:"cup"`
+	CDown      int64     `json:"cdown"`
+	PolicyRev  uint64    `json:"policy_rev"`
+	Revision   uint64    `json:"revision"`
+	Boundary   bool      `json:"boundary,omitempty"`
+	Batch      uint64    `json:"batch,omitempty"` // in flight in this batch
+}
+
+type policy struct {
+	Timezone  string            `json:"timezone"`
+	Anchor    uint32            `json:"anchor"`
+	PolicyRev uint64            `json:"policy_rev"`
+	Factors   map[string]uint32 `json:"factors"`
+}
+
+type meta struct {
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	MaxIPs    uint32     `json:"max_ips,omitempty"`
+}
+
+func (s *Service) path() string { return filepath.Join(s.StateDir, "usage.json") }
+
+// Open loads the persisted state. It must be called before the driver starts
+// the engine, because the driver's hooks use it.
+func (s *Service) Open(engine Engine) error {
+	s.engine = engine
+	s.st = &persisted{}
+	if err := state.ReadJSON(s.path(), s.st); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("usage state: %w", err)
+	}
+	if s.st.Generations == nil {
+		s.st.Generations = map[string]uint64{}
+	}
+	if s.st.Sources == nil {
+		s.st.Sources = map[string]*source{}
+	}
+	if s.st.Users == nil {
+		s.st.Users = map[string]meta{}
+	}
+	if s.st.Used == nil {
+		s.st.Used = map[string]map[string]int64{}
+	}
+	if s.st.Audited == nil {
+		s.st.Audited = map[string]bool{}
+	}
+	if s.st.Policy.Timezone == "" {
+		s.st.Policy.Timezone = "UTC"
+	}
+	for i := range s.st.Queue {
+		s.st.Queue[i].Batch = 0 // nothing is in flight after a restart
+	}
+	s.pending = map[string]int64{}
+	s.blocked = map[string]string{}
+	s.lowSentAt = map[string]time.Time{}
+	s.kickc = make(chan struct{}, 1)
+	s.queued = make(chan struct{}, 1)
+	s.trk = &tracker{svc: s}
+	s.blocked = s.computeBlocked(clock.Now())
+	return nil
+}
+
+// save persists the state; the caller holds s.mu.
+func (s *Service) save() {
+	if err := state.WriteJSON(s.path(), s.st, 0o600); err != nil {
+		s.Log.Error("could not save usage state", "err", err)
+	}
+}
+
+func (s *Service) kick() {
+	select {
+	case s.kickc <- struct{}{}:
+	default:
+	}
+}
+
+// OnBudgetStatus sets where unsolicited budget reports go (the control
+// stream).
+func (s *Service) OnBudgetStatus(fn func(*agentv1.BudgetStatus)) {
+	s.mu.Lock()
+	s.statusFn = fn
+	s.mu.Unlock()
+}
+
+func genKey(tag, cred string) string { return tag + "/" + cred }
+
+func ingressKey(in singbox.ManagedInbound, cred string) string {
+	r := in.RouteInstanceID
+	if r == "" {
+		r = in.InboundTag
+	}
+	return "si/" + r + "/" + cred
+}
+
+func (s *Service) factor(route string) int64 {
+	if f, ok := s.st.Policy.Factors[route]; ok {
+		return int64(f)
+	}
+	return 1000
+}
+
+func (s *Service) location() *time.Location {
+	if loc, err := time.LoadLocation(s.st.Policy.Timezone); err == nil {
+		return loc
+	}
+	return time.UTC
+}
+
+// nextMidnight is the next day boundary in the billing time zone; period
+// boundaries are midnights too (design 7.3 rule 8).
+func (s *Service) nextMidnight(now time.Time) time.Time {
+	t := now.In(s.location())
+	return time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, t.Location())
+}
+
+// Run polls the counters and re-evaluates the local policy until ctx ends.
+func (s *Service) Run(ctx context.Context) {
+	go s.trk.run(ctx)
+	next := clock.Now().Truncate(Interval).Add(Interval)
+	enforceTick := time.NewTicker(time.Second)
+	defer enforceTick.Stop()
+	for {
+		s.mu.Lock()
+		now := clock.Now()
+		boundary := s.nextMidnight(now.Add(-time.Millisecond))
+		s.mu.Unlock()
+		at, isBoundary := next, false
+		if !boundary.After(next) && boundary.After(now.Add(-Interval)) {
+			at, isBoundary = boundary, true
+		}
+		wait := time.Until(time.Now().Add(at.Sub(clock.Now())))
+		if wait < 0 {
+			wait = 0
+		}
+		timer := time.NewTimer(wait)
+	inner:
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-enforceTick.C:
+				s.enforce(ctx)
+			case <-s.kickc:
+				s.enforce(ctx)
+			case <-timer.C:
+				break inner
+			}
+		}
+		if err := s.Poll(ctx, isBoundary); err != nil {
+			s.Log.Debug("usage poll skipped", "err", err)
+		}
+		s.enforce(ctx)
+		if !isBoundary {
+			next = next.Add(Interval)
+			if n := clock.Now(); next.Before(n) {
+				next = n.Truncate(Interval).Add(Interval)
+			}
+		}
+	}
+}
+
+var errEpochChanged = errors.New("engine restarted during the reading")
+
+// Poll reads every counter once.
+func (s *Service) Poll(ctx context.Context, boundary bool) error {
+	err := s.engine.WithSSM(func(v singbox.View) error {
+		return s.pollLocked(ctx, v, boundary, "")
+	})
+	s.pollInterfaces(boundary)
+	s.mu.Lock()
+	if boundary {
+		s.markBoundary()
+	}
+	s.save()
+	s.mu.Unlock()
+	s.notifyQueued()
+	return err
+}
+
+// pollLocked reads the SSM counters of the ingress inbounds; only names
+// (if set) is read. The caller holds the driver's SSM lock.
+func (s *Service) pollLocked(ctx context.Context, v singbox.View, boundary bool, only string) error {
+	if v.Release == nil {
+		return nil
+	}
+	started := v.StartedAt
+	if v.HasAPI {
+		t, err := v.API.StartedAt(ctx)
+		if err != nil {
+			return err
+		}
+		started = t
+	}
+	type reading struct {
+		in    singbox.ManagedInbound
+		users []singbox.SSMUser
+	}
+	var rs []reading
+	for _, in := range v.Release.ManagedInbounds {
+		if !in.Ingress {
+			continue
+		}
+		st, err := singbox.SSM{Port: in.SSMPort, Path: in.SSMPath}.Stats(ctx)
+		if err != nil {
+			return err
+		}
+		rs = append(rs, reading{in, st.Users})
+	}
+	if v.HasAPI {
+		if t, err := v.API.StartedAt(ctx); err != nil || t != started {
+			return errEpochChanged
+		}
+	}
+	at := clock.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]bool{}
+	for _, r := range rs {
+		for _, u := range r.users {
+			if only != "" && u.Username != only {
+				continue
+			}
+			s.recordIngress(r.in, u, started, v.Release.Revision, at, boundary)
+			seen[u.Username] = true
+		}
+	}
+	for cred := range seen {
+		s.pending[cred] = 0 // calibrated against SSM (design 7.4)
+	}
+	return nil
+}
+
+// recordIngress files one user's reading; the caller holds s.mu.
+func (s *Service) recordIngress(in singbox.ManagedInbound, u singbox.SSMUser, started int64, rev uint64, at time.Time, boundary bool) {
+	gk := genKey(in.InboundTag, u.Username)
+	key := ingressKey(in, u.Username)
+	inst := fmt.Sprintf("%d:%d", started, s.st.Generations[gk])
+	src := s.st.Sources[key]
+	if src == nil || src.Instance != inst {
+		src = &source{Instance: inst, StartedAt: started}
+		s.st.Sources[key] = src
+	}
+	if u.UplinkBytes < src.Up || u.DownlinkBytes < src.Down {
+		// The counters went back without an add we saw: start a new
+		// generation so the control plane does not see a regression.
+		s.Log.Warn("SSM counters went back; starting a new generation", "user", u.Username, "inbound", in.InboundTag)
+		s.st.Generations[gk]++
+		inst = fmt.Sprintf("%d:%d", started, s.st.Generations[gk])
+		src = &source{Instance: inst, StartedAt: started}
+		s.st.Sources[key] = src
+	}
+	dUp, dDown := u.UplinkBytes-src.Up, u.DownlinkBytes-src.Down
+	if dUp == 0 && dDown == 0 && src.Seq > 0 {
+		return
+	}
+	f := s.factor(in.RouteInstanceID)
+	cu := (dUp*f + src.RemUp) / 1000
+	src.RemUp = (dUp*f + src.RemUp) % 1000
+	cd := (dDown*f + src.RemDown) / 1000
+	src.RemDown = (dDown*f + src.RemDown) % 1000
+	src.Up, src.Down = u.UplinkBytes, u.DownlinkBytes
+	src.CUp += cu
+	src.CDown += cd
+	src.Seq++
+	s.st.Queue = append(s.st.Queue, snapshot{
+		MeterID: key, Class: "subscriber_ingress", Credential: u.Username, Route: in.RouteInstanceID,
+		Kind: "ssm-api", Instance: src.Instance, StartedAt: started, Seq: src.Seq, At: at,
+		Up: src.Up, Down: src.Down, CUp: src.CUp, CDown: src.CDown, PolicyRev: s.st.Policy.PolicyRev,
+		Revision: rev, Boundary: boundary,
+	})
+	s.addUsed(u.Username, at, cu+cd)
+	s.compact()
+}
+
+// markBoundary keeps the latest queued snapshot of every source through
+// compaction, so bytes before a day boundary stay on their day.
+func (s *Service) markBoundary() {
+	last := map[string]int{}
+	for i, q := range s.st.Queue {
+		last[q.MeterID+"|"+q.Instance] = i
+	}
+	for _, i := range last {
+		s.st.Queue[i].Boundary = true
+	}
+}
+
+func (s *Service) compact() {
+	if len(s.st.Queue) <= maxQueue {
+		return
+	}
+	last := map[string]int{}
+	for i, q := range s.st.Queue {
+		last[q.MeterID+"|"+q.Instance] = i
+	}
+	out := s.st.Queue[:0]
+	for i, q := range s.st.Queue {
+		if q.Boundary || q.Batch != 0 || last[q.MeterID+"|"+q.Instance] == i {
+			out = append(out, q)
+		}
+	}
+	s.st.Queue = out
+}
+
+func (s *Service) notifyQueued() {
+	select {
+	case s.queued <- struct{}{}:
+	default:
+	}
+}
+
+// --- driver hooks ---
+
+// Effective implements singbox.Hooks.
+func (s *Service) Effective(in singbox.ManagedInbound, users map[string]string) map[string]string {
+	if !in.Ingress {
+		return users
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(users))
+	for name, psk := range users {
+		if _, b := s.blocked[name]; b {
+			continue
+		}
+		out[name] = psk
+	}
+	return out
+}
+
+// BeforeAdd implements singbox.Hooks: a new generation, persisted before the
+// add so a crash can never reuse it.
+func (s *Service) BeforeAdd(in singbox.ManagedInbound, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.st.Generations[genKey(in.InboundTag, name)]++
+	s.save()
+}
+
+// BeforeRemove implements singbox.Hooks: the user's final snapshot.
+func (s *Service) BeforeRemove(ctx context.Context, v singbox.View, in singbox.ManagedInbound, name string) {
+	if !in.Ingress {
+		return
+	}
+	if err := s.pollLocked(ctx, v, false, name); err != nil {
+		s.Log.Warn("final snapshot before removing a user failed", "user", name, "err", err)
+	}
+	s.mu.Lock()
+	s.save()
+	s.mu.Unlock()
+	s.notifyQueued()
+}
+
+// AfterRemove implements singbox.Hooks: close what the delete left open.
+func (s *Service) AfterRemove(ctx context.Context, v singbox.View, in singbox.ManagedInbound, name string) {
+	if !in.Ingress || !v.HasAPI {
+		return
+	}
+	n := s.trk.closeUser(ctx, v.API, in.InboundTag, name)
+	if n > 0 {
+		s.Log.Info("closed connections of a removed user", "user", name, "inbound", in.InboundTag, "connections", n)
+	}
+}
+
+// BeforeStop implements singbox.Hooks: final snapshots before a planned stop.
+func (s *Service) BeforeStop(ctx context.Context, v singbox.View) {
+	if err := s.pollLocked(ctx, v, false, ""); err != nil {
+		s.Log.Warn("final snapshots before stopping the engine failed", "err", err)
+	}
+	s.mu.Lock()
+	s.save()
+	s.mu.Unlock()
+	s.notifyQueued()
+}
+
+// Started implements singbox.Hooks: follow the new engine's connections.
+func (s *Service) Started(v singbox.View) {
+	s.trk.restart(v)
+}
+
+// --- control plane input ---
+
+// SetUsers records the limits that came with a user set.
+func (s *Service) SetUsers(inbounds []*agentv1.ManagedInbound) {
+	s.mu.Lock()
+	for _, in := range inbounds {
+		for _, u := range in.Users {
+			m := meta{MaxIPs: u.MaxIps}
+			if u.ExpiresAt != nil {
+				t := u.ExpiresAt.AsTime()
+				m.ExpiresAt = &t
+			}
+			s.st.Users[u.Name] = m
+		}
+	}
+	s.blocked = s.computeBlocked(clock.Now())
+	s.save()
+	s.mu.Unlock()
+}
+
+// SetPolicy applies a PolicySnapshot.
+func (s *Service) SetPolicy(p *agentv1.PolicySnapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tz := p.BillingTimezone
+	if _, err := time.LoadLocation(tz); err != nil || tz == "" {
+		tz = "UTC"
+	}
+	s.st.Policy = policy{Timezone: tz, Anchor: p.PeriodAnchorDay, PolicyRev: p.ChargePolicyRev, Factors: p.ChargeFactorMilli}
+	s.save()
+}
+
+// sortedQueue returns the queue indexes of unsent snapshots, oldest first.
+func (s *Service) unsent(max int) []int {
+	var idx []int
+	for i, q := range s.st.Queue {
+		if q.Batch == 0 {
+			idx = append(idx, i)
+			if len(idx) == max {
+				break
+			}
+		}
+	}
+	sort.Ints(idx)
+	return idx
+}
