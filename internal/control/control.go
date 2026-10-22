@@ -1,0 +1,524 @@
+// Copyright 2026 Packet Boats
+// SPDX-License-Identifier: Apache-2.0
+
+// Package control keeps the Agent's long-lived stream to the control plane
+// and carries out the commands that arrive on it. The Agent always dials
+// out, so Hosts never open a management port (design 9.3).
+package control
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
+	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
+	"github.com/packet-boats/catboat-agent/internal/enroll"
+	"github.com/packet-boats/catboat-agent/internal/facts"
+	"github.com/packet-boats/catboat-agent/internal/identity"
+	"github.com/packet-boats/catboat-agent/internal/probe"
+	"github.com/packet-boats/catboat-agent/internal/state"
+)
+
+// HeartbeatInterval is how often the Agent reports while connected.
+const HeartbeatInterval = 15 * time.Second
+
+// capabilities are the controller messages this Agent handles.
+var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users"}
+
+type Agent struct {
+	StateDir      string
+	Version       string
+	SourceAddress string
+	TrustedKeys   []ed25519.PublicKey
+	Log           *slog.Logger
+
+	dir     *state.Dir
+	ids     identity.Store
+	enr     *state.Enrollment
+	driver  *singbox.Driver
+	ca      *x509.Certificate
+	conn    *grpc.ClientConn
+	sendMu  sync.Mutex
+	stream  agentv1.AgentControl_ConnectClient
+	work    chan *agentv1.ControllerEnvelope
+	stateMu sync.Mutex
+	dep     *state.Deployment
+}
+
+func (a *Agent) Run(ctx context.Context) error {
+	a.dir = &state.Dir{Path: a.StateDir}
+	a.ids = identity.Store{Dir: a.StateDir}
+	enr, err := a.dir.LoadEnrollment()
+	if err != nil {
+		return fmt.Errorf("not enrolled (run catboat-agent enroll first): %w", err)
+	}
+	a.enr = enr
+	if a.ca, err = a.ids.CA(); err != nil {
+		return err
+	}
+	if a.dep, err = a.dir.LoadDeployment(); err != nil {
+		return err
+	}
+	a.driver = &singbox.Driver{StateDir: a.StateDir, Log: a.Log}
+	defer a.driver.Shutdown()
+
+	// Keep serving the last configuration while the control plane is away.
+	if err := a.driver.Resume(ctx); err != nil {
+		a.Log.Error("could not resume the current release", "err", err)
+	}
+
+	a.work = make(chan *agentv1.ControllerEnvelope, 64)
+	go a.worker(ctx)
+
+	backoff := time.Second
+	for ctx.Err() == nil {
+		start := time.Now()
+		err := a.session(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if time.Since(start) > time.Minute {
+			backoff = time.Second
+		}
+		a.Log.Warn("control stream ended; reconnecting", "err", err, "in", backoff)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(backoff + time.Duration(rand.Int64N(int64(time.Second)))):
+		}
+		backoff = min(backoff*2, time.Minute)
+	}
+	return nil
+}
+
+func (a *Agent) dial() (*grpc.ClientConn, error) {
+	tlsConf, err := a.ids.ClientTLS(a.enr.ServerName)
+	if err != nil {
+		return nil, err
+	}
+	return grpc.NewClient(a.enr.Server,
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsConf)),
+		grpc.WithContextDialer(enroll.Dialer(a.SourceAddress)))
+}
+
+func (a *Agent) session(ctx context.Context) error {
+	cc, err := a.dial()
+	if err != nil {
+		return err
+	}
+	defer cc.Close()
+	a.conn = cc
+	client := agentv1.NewAgentControlClient(cc)
+
+	if a.ids.NeedsRenewal(time.Now()) {
+		if err := a.renew(ctx, client); err != nil {
+			a.Log.Warn("certificate renewal failed", "err", err)
+		}
+	}
+
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := client.Connect(sctx)
+	if err != nil {
+		return err
+	}
+	a.sendMu.Lock()
+	a.stream = stream
+	a.sendMu.Unlock()
+	a.Log.Info("connected to control plane", "server", a.enr.Server)
+
+	if err := a.heartbeat(); err != nil {
+		return err
+	}
+	go func() {
+		t := time.NewTicker(HeartbeatInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-sctx.Done():
+				return
+			case <-t.C:
+				if err := a.heartbeat(); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return errors.New("control plane closed the stream")
+			}
+			return err
+		}
+		select {
+		case a.work <- msg:
+		default:
+			a.Log.Warn("command queue full; dropping command, the control plane will resend", "operation", msg.OperationId)
+		}
+	}
+}
+
+func (a *Agent) renew(ctx context.Context, client agentv1.AgentControlClient) error {
+	key, err := identity.NewKey()
+	if err != nil {
+		return err
+	}
+	csr, err := identity.CSR(key, a.enr.AgentID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	resp, err := client.RenewCertificate(ctx, &agentv1.RenewCertificateRequest{CsrDer: csr})
+	if err != nil {
+		return err
+	}
+	return a.ids.Save(key, resp.CertificateDer, nil)
+}
+
+func (a *Agent) send(env *agentv1.AgentEnvelope) error {
+	env.AgentId = a.enr.AgentID
+	if rel, _, _ := a.driver.Running(); rel != nil {
+		env.ObservedRevision = rel.Revision
+	}
+	a.sendMu.Lock()
+	defer a.sendMu.Unlock()
+	if a.stream == nil {
+		return errors.New("not connected")
+	}
+	return a.stream.Send(env)
+}
+
+func (a *Agent) heartbeat() error {
+	hb := &agentv1.Heartbeat{
+		ProtocolVersion: agentv1.ProtocolVersion_PROTOCOL_VERSION_1,
+		AgentVersion:    a.Version,
+		Capabilities:    capabilities,
+		Facts:           facts.Collect(a.Version, a.SourceAddress),
+		SentAt:          timestamppb.Now(),
+		LkgRevision:     a.driver.LKGRevision(),
+		Engine:          &agentv1.EngineStatus{Engine: singbox.EngineName},
+	}
+	if rel, pid, startedAt := a.driver.Running(); rel != nil {
+		hb.Engine.Version = rel.EngineVersion
+		hb.Engine.Running = true
+		hb.Engine.Pid = int32(pid)
+		hb.Engine.ConfigDigest = rel.ConfigDigest
+		hb.Engine.ActiveRevision = rel.Revision
+		hb.Engine.StartedAtUnixMs = startedAt
+	}
+	return a.send(&agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Heartbeat{Heartbeat: hb}})
+}
+
+// worker runs commands one at a time, in the order they arrive.
+func (a *Agent) worker(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg := <-a.work:
+			reply := a.handle(ctx, msg)
+			if reply == nil {
+				continue
+			}
+			reply.OperationId = msg.OperationId
+			if err := a.send(reply); err != nil {
+				a.Log.Warn("could not send result; it is kept for the resend", "operation", msg.OperationId, "err", err)
+			}
+		}
+	}
+}
+
+func bodyKey(msg *agentv1.ControllerEnvelope) string {
+	kind := "unknown"
+	var rev uint64
+	switch b := msg.Body.(type) {
+	case *agentv1.ControllerEnvelope_Prepare:
+		kind, rev = "prepare", b.Prepare.Revision
+	case *agentv1.ControllerEnvelope_Activate:
+		kind, rev = "activate", b.Activate.Revision
+	case *agentv1.ControllerEnvelope_Verify:
+		kind, rev = "verify", b.Verify.Revision
+	case *agentv1.ControllerEnvelope_Commit:
+		kind, rev = "commit", b.Commit.Revision
+	case *agentv1.ControllerEnvelope_Rollback:
+		kind, rev = "rollback", b.Rollback.ToRevision
+	case *agentv1.ControllerEnvelope_InstallEngine:
+		kind = "install_engine/" + b.InstallEngine.Version
+	default:
+		return ""
+	}
+	return fmt.Sprintf("%s/%s/%d", msg.OperationId, kind, rev)
+}
+
+// handle runs one command. A command that was already completed under the
+// same operation ID is answered from memory, not run again (design 5.4).
+func (a *Agent) handle(ctx context.Context, msg *agentv1.ControllerEnvelope) *agentv1.AgentEnvelope {
+	key := ""
+	if msg.OperationId != "" {
+		key = bodyKey(msg)
+	}
+	if key != "" {
+		a.stateMu.Lock()
+		prev, ok := a.dep.Completed[key]
+		a.stateMu.Unlock()
+		if ok {
+			var env agentv1.AgentEnvelope
+			if proto.Unmarshal(prev, &env) == nil {
+				return &env
+			}
+		}
+	}
+	reply := a.dispatch(ctx, msg)
+	if key != "" && reply != nil {
+		if b, err := proto.Marshal(reply); err == nil {
+			a.stateMu.Lock()
+			a.dep.Completed[key] = b
+			if rel, _, _ := a.driver.Running(); rel != nil {
+				a.dep.ActiveRevision, a.dep.EngineVersion = rel.Revision, rel.EngineVersion
+			}
+			a.dep.LKGRevision = a.driver.LKGRevision()
+			err := a.dir.SaveDeployment(a.dep)
+			a.stateMu.Unlock()
+			if err != nil {
+				a.Log.Error("could not save deployment state", "err", err)
+			}
+		}
+	}
+	return reply
+}
+
+func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *agentv1.AgentEnvelope {
+	switch b := msg.Body.(type) {
+	case *agentv1.ControllerEnvelope_InstallEngine:
+		return a.installEngine(ctx, b.InstallEngine)
+	case *agentv1.ControllerEnvelope_Prepare:
+		return a.prepare(ctx, b.Prepare)
+	case *agentv1.ControllerEnvelope_Activate:
+		err := a.driver.Activate(ctx, b.Activate.Revision, b.Activate.ConfigDigest)
+		return a.deploymentEvent(b.Activate.Revision, agentv1.DeploymentPhase_DEPLOYMENT_PHASE_ACTIVATE, err, nil)
+	case *agentv1.ControllerEnvelope_Verify:
+		probes, err := a.verify(ctx, b.Verify.Revision)
+		return a.deploymentEvent(b.Verify.Revision, agentv1.DeploymentPhase_DEPLOYMENT_PHASE_VERIFY, err, probes)
+	case *agentv1.ControllerEnvelope_Commit:
+		err := a.driver.Commit(b.Commit.Revision)
+		return a.deploymentEvent(b.Commit.Revision, agentv1.DeploymentPhase_DEPLOYMENT_PHASE_COMMIT, err, nil)
+	case *agentv1.ControllerEnvelope_Rollback:
+		err := a.driver.Rollback(ctx)
+		return a.deploymentEvent(b.Rollback.ToRevision, agentv1.DeploymentPhase_DEPLOYMENT_PHASE_ROLLBACK, err, nil)
+	case *agentv1.ControllerEnvelope_Credentials:
+		return a.credentials(ctx, b.Credentials)
+	case *agentv1.ControllerEnvelope_Probes:
+		return a.nodeProbes(ctx, b.Probes)
+	case *agentv1.ControllerEnvelope_SyncUsers:
+		start := time.Now()
+		want := map[string]map[string]string{}
+		for _, in := range b.SyncUsers.Inbounds {
+			set := map[string]string{}
+			for _, u := range in.Users {
+				set[u.Name] = u.UserPsk
+			}
+			want[in.InboundTag] = set
+		}
+		ack := &agentv1.EnforcementAck{Result: agentv1.Result_RESULT_OK}
+		if err := a.driver.SyncUsers(ctx, want); err != nil {
+			ack.Result, ack.ErrorDetail = agentv1.Result_RESULT_FAILED, err.Error()
+		}
+		ack.LatencyMs = time.Since(start).Milliseconds()
+		return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Enforcement{Enforcement: ack}}
+	default:
+		// A message this Agent does not know: say so and keep the stream up.
+		var field uint32
+		if u := msg.ProtoReflect().GetUnknown(); len(u) > 0 {
+			if num, _, n := protowire.ConsumeTag(u); n > 0 {
+				field = uint32(num)
+			}
+		}
+		return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Unsupported{Unsupported: &agentv1.Unsupported{FieldNumber: field}}}
+	}
+}
+
+func (a *Agent) installEngine(ctx context.Context, m *agentv1.EngineInstall) *agentv1.AgentEnvelope {
+	ev := &agentv1.EngineInstallEvent{Engine: m.Engine, Version: m.Version}
+	if m.Engine != singbox.EngineName {
+		ev.Result, ev.ErrorCode, ev.ErrorDetail = agentv1.Result_RESULT_FAILED, "engine_unsupported", m.Engine
+		return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_EngineInstall{EngineInstall: ev}}
+	}
+	sum, err := a.driver.Install(ctx, m.Version, m.Manifest, m.ManifestSignature, a.TrustedKeys, a.fetch)
+	if err != nil {
+		ev.Result = agentv1.Result_RESULT_FAILED
+		var ie *singbox.InstallError
+		if errors.As(err, &ie) {
+			ev.ErrorCode, ev.ErrorDetail = ie.Code, ie.Detail
+		} else {
+			ev.ErrorCode, ev.ErrorDetail = "install_failed", err.Error()
+		}
+		a.Log.Warn("engine install refused", "version", m.Version, "code", ev.ErrorCode, "detail", ev.ErrorDetail)
+	} else {
+		ev.Result, ev.BinarySha256 = agentv1.Result_RESULT_OK, sum
+		a.Log.Info("engine installed", "version", m.Version, "sha256", sum)
+	}
+	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_EngineInstall{EngineInstall: ev}}
+}
+
+func (a *Agent) fetch(ctx context.Context, name, sum string, w io.Writer) error {
+	if a.conn == nil {
+		return errors.New("not connected")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	s, err := agentv1.NewAgentControlClient(a.conn).FetchArtifact(ctx, &agentv1.FetchArtifactRequest{Name: name, Sha256: sum})
+	if err != nil {
+		return err
+	}
+	for {
+		chunk, err := s.Recv()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := w.Write(chunk.Data); err != nil {
+			return err
+		}
+	}
+}
+
+func (a *Agent) prepare(ctx context.Context, p *agentv1.PrepareDeployment) *agentv1.AgentEnvelope {
+	rel := singbox.Release{Revision: p.Revision, ConfigDigest: p.ConfigDigest, EngineVersion: p.EngineVersion}
+	for _, in := range p.ManagedInbounds {
+		mi := singbox.ManagedInbound{InboundTag: in.InboundTag, SSMPath: in.SsmPath, SSMPort: in.SsmPort, Users: map[string]string{}}
+		for _, u := range in.Users {
+			mi.Users[u.Name] = u.UserPsk
+		}
+		rel.ManagedInbounds = append(rel.ManagedInbounds, mi)
+	}
+	for _, c := range p.PathChecks {
+		rel.PathChecks = append(rel.PathChecks, singbox.PathCheck{
+			RouteInstanceID: c.RouteInstanceId, SocksAddress: c.SocksAddress,
+			SocksUsername: c.SocksUsername, SocksPassword: c.SocksPassword,
+			EchoURL: c.EchoUrl, ExpectEgressAddress: c.ExpectEgressAddress,
+		})
+	}
+	err := a.driver.Prepare(ctx, rel, p.EngineConfig)
+	return a.deploymentEvent(p.Revision, agentv1.DeploymentPhase_DEPLOYMENT_PHASE_PREPARE, err, nil)
+}
+
+func (a *Agent) verify(ctx context.Context, rev uint64) ([]*agentv1.ProbeResult, error) {
+	rel, _, _ := a.driver.Running()
+	if rel == nil || rel.Revision != rev {
+		return nil, &singbox.StepError{Code: "not_running", Detail: fmt.Sprintf("revision %d is not running", rev)}
+	}
+	var results []*agentv1.ProbeResult
+	var failed []string
+	for _, c := range rel.PathChecks {
+		start := time.Now()
+		ip, err := probe.EchoVia(ctx, c.SocksAddress, c.SocksUsername, c.SocksPassword, c.EchoURL, a.ca)
+		r := &agentv1.ProbeResult{TargetId: c.RouteInstanceID, Property: "path", CheckedAt: timestamppb.Now(), LatencyMs: time.Since(start).Milliseconds(), Value: ip}
+		switch {
+		case err != nil:
+			r.Result, r.ErrorDetail = agentv1.Result_RESULT_FAILED, err.Error()
+		case c.ExpectEgressAddress != "" && ip != c.ExpectEgressAddress:
+			r.Result, r.ErrorDetail = agentv1.Result_RESULT_FAILED, fmt.Sprintf("egress is %s, expected %s", ip, c.ExpectEgressAddress)
+		default:
+			r.Result = agentv1.Result_RESULT_OK
+		}
+		if r.Result != agentv1.Result_RESULT_OK {
+			failed = append(failed, c.RouteInstanceID+": "+r.ErrorDetail)
+		}
+		results = append(results, r)
+	}
+	if len(failed) > 0 {
+		return results, &singbox.StepError{Code: "path_check_failed", Detail: fmt.Sprint(failed)}
+	}
+	return results, nil
+}
+
+func (a *Agent) deploymentEvent(rev uint64, phase agentv1.DeploymentPhase, err error, probes []*agentv1.ProbeResult) *agentv1.AgentEnvelope {
+	ev := &agentv1.DeploymentEvent{Revision: rev, Phase: phase, Result: agentv1.Result_RESULT_OK, Probes: probes}
+	if err != nil {
+		ev.Result = agentv1.Result_RESULT_FAILED
+		var se *singbox.StepError
+		if errors.As(err, &se) {
+			ev.ErrorCode, ev.ErrorDetail, ev.RolledBackToLkg = se.Code, se.Detail, se.RolledBack
+		} else {
+			ev.ErrorCode, ev.ErrorDetail = "internal", err.Error()
+		}
+		a.Log.Warn("deployment step failed", "phase", phase, "revision", rev, "code", ev.ErrorCode, "detail", ev.ErrorDetail)
+	} else {
+		a.Log.Info("deployment step done", "phase", phase, "revision", rev)
+	}
+	if rel, _, _ := a.driver.Running(); rel != nil {
+		ev.RunningRevision, ev.ConfigDigest = rel.Revision, rel.ConfigDigest
+	}
+	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Deployment{Deployment: ev}}
+}
+
+func (a *Agent) credentials(ctx context.Context, c *agentv1.CredentialChange) *agentv1.AgentEnvelope {
+	start := time.Now()
+	var err error
+	switch c.Action {
+	case agentv1.CredentialChange_ADD, agentv1.CredentialChange_RESUME:
+		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, c.UserPsk, false)
+	case agentv1.CredentialChange_REVOKE, agentv1.CredentialChange_SUSPEND:
+		// M2 adds closing existing connections after the delete (design 7.3 rule 5).
+		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, "", true)
+	default:
+		err = errors.New("unknown action")
+	}
+	ack := &agentv1.EnforcementAck{CredentialId: c.CredentialId, Result: agentv1.Result_RESULT_OK, LatencyMs: time.Since(start).Milliseconds()}
+	if err != nil {
+		ack.Result, ack.ErrorDetail = agentv1.Result_RESULT_FAILED, err.Error()
+	}
+	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Enforcement{Enforcement: ack}}
+}
+
+func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1.AgentEnvelope {
+	var results []*agentv1.ProbeResult
+	for _, n := range p.Nodes {
+		if n.Kind != "socks" {
+			results = append(results, &agentv1.ProbeResult{TargetId: n.NodeId, Property: "tcp_connect", Result: agentv1.Result_RESULT_FAILED, ErrorDetail: "probe kind not supported: " + n.Kind, CheckedAt: timestamppb.Now()})
+			continue
+		}
+		r := probe.SOCKS5(ctx, n.Address, n.Username, n.Password, n.EchoUrl, a.ca)
+		now := timestamppb.Now()
+		results = append(results,
+			result(n.NodeId, "tcp_connect", r.TCPConnect, "", now, 0),
+			result(n.NodeId, "auth", r.Auth, "", now, 0),
+		)
+		if r.Auth == nil {
+			results = append(results,
+				result(n.NodeId, "egress_address", nil, r.EgressAddress, now, r.Latency.Milliseconds()),
+				result(n.NodeId, "fixed_egress", r.FixedEgress, r.EgressAddress, now, 0),
+			)
+		}
+	}
+	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Probes{Probes: &agentv1.ProbeResults{Results: results}}}
+}
+
+func result(target, prop string, err error, value string, at *timestamppb.Timestamp, latency int64) *agentv1.ProbeResult {
+	r := &agentv1.ProbeResult{TargetId: target, Property: prop, Result: agentv1.Result_RESULT_OK, Value: value, CheckedAt: at, LatencyMs: latency}
+	if err != nil {
+		r.Result, r.ErrorDetail = agentv1.Result_RESULT_FAILED, err.Error()
+	}
+	return r
+}

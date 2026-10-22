@@ -1,0 +1,340 @@
+// Copyright 2026 Packet Boats
+// SPDX-License-Identifier: Apache-2.0
+
+// Agent <-> control plane contract (design 9.3). This file is the public
+// contract. Until 1.0.0-alpha.1 it may still change; after the freeze only new
+// fields and new oneof branches are added, and field numbers never change.
+syntax = "proto3";
+
+package catboat.agent.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/packet-boats/catboat-agent/api/agent/v1;agentv1";
+
+// ProtocolVersion is reported in every Heartbeat. The control plane only sends
+// messages the Agent's version supports.
+enum ProtocolVersion {
+  PROTOCOL_VERSION_UNSPECIFIED = 0;
+  PROTOCOL_VERSION_1 = 1;
+}
+
+// Enrollment is served over TLS without a client certificate. The Agent pins
+// the control plane CA by its SHA-256 fingerprint (no trust on first use).
+service Enrollment {
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+}
+
+// AgentControl requires the Agent's mTLS certificate.
+service AgentControl {
+  rpc Connect(stream AgentEnvelope) returns (stream ControllerEnvelope);
+  rpc FetchArtifact(FetchArtifactRequest) returns (stream ArtifactChunk);
+  rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
+  // M2 and M3. The control plane answers Unimplemented until then.
+  rpc ReportUsage(stream UsageSnapshotBatch) returns (stream UsageAck);
+  rpc ReportAudit(stream AgentAuditBatch) returns (stream AuditAck);
+}
+
+message EnrollRequest {
+  string token = 1;      // one-time enrollment token (cbe_ prefix)
+  bytes csr_der = 2;     // PKCS#10 request for the Agent's own key
+  HostFacts facts = 3;
+}
+
+message EnrollResponse {
+  string agent_id = 1;
+  string host_id = 2;
+  string tenant_id = 3;
+  bytes certificate_der = 4;
+  repeated bytes ca_chain_der = 5;
+}
+
+message RenewCertificateRequest {
+  bytes csr_der = 1;
+}
+
+message RenewCertificateResponse {
+  bytes certificate_der = 1;
+  repeated bytes ca_chain_der = 2;
+}
+
+message HostFacts {
+  string hostname = 1;
+  string os = 2;
+  string arch = 3;
+  string kernel = 4;
+  string agent_version = 5;
+  repeated string addresses = 6; // non-loopback interface addresses
+  string source_address = 7;      // local address the Agent was told to dial from, if any
+}
+
+message AgentEnvelope {
+  string agent_id = 1;
+  string operation_id = 2;
+  uint64 observed_revision = 3;
+  uint64 generation = 4;                     // raised by an explicit operation after a restore (12.4)
+  oneof body {                               // usage and audit use their own streams
+    Heartbeat heartbeat = 10;
+    DeploymentEvent deployment = 11;
+    EnforcementAck enforcement = 12;
+    ProbeResults probes = 13;
+    BudgetStatus budgets = 14;
+    Unsupported unsupported = 15;            // reply to a body this Agent does not know; the stream stays up
+    EngineInstallEvent engine_install = 16;
+  }
+}
+
+message ControllerEnvelope {
+  string operation_id = 1;
+  uint64 desired_revision = 2;
+  uint64 generation = 3;
+  oneof body {
+    PrepareDeployment prepare = 10;
+    ActivateDeployment activate = 11;
+    RollbackDeployment rollback = 12;
+    QuotaBudgetUpdate budgets = 13;          // replaces all of this Agent's budget slices
+    CredentialChange credentials = 14;       // revoke and suspend take priority
+    CloseConnections close = 15;
+    ProbeConfig probes = 16;
+    EngineSwitch engine_switch = 17;         // 1.1
+    PolicySnapshot policy = 18;
+    VerifyDeployment verify = 19;            // run path checks for an activated revision
+    EngineInstall install_engine = 20;       // install or upgrade the engine from the signed manifest
+    CommitDeployment commit = 21;            // the activated revision becomes last-known-good
+    UsersSync sync_users = 22;               // full user set of managed inbounds; answered with EnforcementAck
+  }
+}
+
+message Heartbeat {
+  ProtocolVersion protocol_version = 1;
+  string agent_version = 2;
+  EngineStatus engine = 3;
+  repeated string capabilities = 4;          // message kinds this Agent handles, e.g. "prepare", "verify"
+  HostFacts facts = 5;
+  google.protobuf.Timestamp sent_at = 6;
+  uint64 lkg_revision = 7;
+}
+
+message EngineStatus {
+  string engine = 1;                         // "singbox"
+  string version = 2;
+  string binary_sha256 = 3;
+  bool running = 4;
+  int32 pid = 5;
+  string config_digest = 6;
+  uint64 active_revision = 7;
+  int64 started_at_unix_ms = 8;              // API Service GetStartedAt; changes on every reload or restart
+}
+
+enum DeploymentPhase {
+  DEPLOYMENT_PHASE_UNSPECIFIED = 0;
+  DEPLOYMENT_PHASE_PREPARE = 1;
+  DEPLOYMENT_PHASE_ACTIVATE = 2;
+  DEPLOYMENT_PHASE_VERIFY = 3;
+  DEPLOYMENT_PHASE_ROLLBACK = 4;
+  DEPLOYMENT_PHASE_COMMIT = 5;
+}
+
+enum Result {
+  RESULT_UNSPECIFIED = 0;
+  RESULT_OK = 1;
+  RESULT_FAILED = 2;
+}
+
+message DeploymentEvent {
+  uint64 revision = 1;
+  DeploymentPhase phase = 2;
+  Result result = 3;
+  string config_digest = 4;
+  string error_code = 5;                     // e.g. engine_check_failed, engine_start_failed, path_check_failed
+  string error_detail = 6;                   // no secrets
+  bool rolled_back_to_lkg = 7;               // the Agent restored last-known-good on its own
+  uint64 running_revision = 8;               // what is running after this phase
+  repeated ProbeResult probes = 9;
+}
+
+message EnforcementAck {
+  string credential_id = 1;
+  Result result = 2;
+  string error_detail = 3;
+  int64 latency_ms = 4;
+}
+
+message ProbeResults {
+  repeated ProbeResult results = 1;
+}
+
+message ProbeResult {
+  string target_id = 1;                      // node or route instance ID
+  string property = 2;                       // tcp_connect, auth, egress_address, path ...
+  Result result = 3;
+  string value = 4;                          // e.g. the observed egress IP
+  string error_detail = 5;
+  google.protobuf.Timestamp checked_at = 6;
+  int64 latency_ms = 7;
+}
+
+message BudgetStatus {}
+
+message Unsupported {
+  uint32 field_number = 1;
+}
+
+message EngineInstallEvent {
+  string engine = 1;
+  string version = 2;
+  Result result = 3;
+  string binary_sha256 = 4;
+  string error_code = 5;                     // manifest_signature_invalid, version_not_in_manifest, sha256_mismatch ...
+  string error_detail = 6;
+}
+
+// EngineInstall carries the signed release manifest. The Agent verifies the
+// signature with a key built into it, then fetches the artifact the manifest
+// names for its platform and checks its SHA-256 before installing.
+message EngineInstall {
+  string engine = 1;
+  string version = 2;
+  bytes manifest = 3;                        // canonical JSON, see manifest package
+  bytes manifest_signature = 4;              // Ed25519 over manifest
+}
+
+message PrepareDeployment {
+  uint64 revision = 1;
+  string config_digest = 2;                  // sha256 of engine_config
+  bytes engine_config = 3;                   // generated sing-box JSON; contains secrets
+  string engine = 4;
+  string engine_version = 5;
+  repeated ManagedInbound managed_inbounds = 6;
+  repeated PathCheck path_checks = 7;        // run by VerifyDeployment
+}
+
+// ManagedInbound lists the users the Agent adds over SSM after every engine
+// start, before it reports ready (design 7.3 rule 3).
+message ManagedInbound {
+  string inbound_tag = 1;
+  string ssm_path = 2;                       // e.g. "/ingress-r1"
+  uint32 ssm_port = 3;
+  repeated ManagedUser users = 4;
+}
+
+message ManagedUser {
+  string name = 1;                           // credential ID; the SSM username
+  string user_psk = 2;                       // base64
+}
+
+// PathCheck: dial the echo endpoint through a local probe inbound and compare
+// the egress address it reports.
+message PathCheck {
+  string route_instance_id = 1;
+  string socks_address = 2;                  // local probe inbound, 127.0.0.1:port
+  string socks_username = 3;
+  string socks_password = 4;
+  string echo_url = 5;                       // https://<control plane>/v1/echo
+  string expect_egress_address = 6;          // empty: only check reachability
+}
+
+// UsersSync replaces the users of the named managed inbounds on the running
+// release. Users already present with the same key are left alone, because
+// re-adding a user resets its counters (design 7.3 rule 10).
+message UsersSync {
+  repeated ManagedInbound inbounds = 1;
+}
+
+message ActivateDeployment {
+  uint64 revision = 1;
+  string config_digest = 2;
+}
+
+message VerifyDeployment {
+  uint64 revision = 1;
+}
+
+message CommitDeployment {
+  uint64 revision = 1;
+}
+
+message RollbackDeployment {
+  uint64 to_revision = 1;                    // 0: last-known-good
+  string reason = 2;
+}
+
+message QuotaBudgetUpdate {
+  uint64 issued_revision = 1;
+  repeated QuotaBudget budgets = 2;
+}
+
+message QuotaBudget {
+  string budget_id = 1;
+  string credential_id = 2;
+  string period = 3;
+  int64 bytes = 4;                           // quota bytes
+  google.protobuf.Timestamp valid_from = 5;
+  google.protobuf.Timestamp valid_until = 6; // the Agent stops drawing from it after this
+  map<string, uint32> charge_factor_milli = 7; // route instance -> factor, in thousandths
+  QuotaBudget next_period = 8;               // sent in the last 72 hours of a period
+}
+
+message CredentialChange {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    ADD = 1;
+    REVOKE = 2;
+    SUSPEND = 3;
+    RESUME = 4;
+  }
+  Action action = 1;
+  string credential_id = 2;
+  repeated string route_instance_ids = 3;
+  bool close_existing = 4;                   // true for REVOKE and SUSPEND
+  string user_psk = 5;                       // ADD and RESUME
+  repeated string inbound_tags = 6;
+}
+
+message CloseConnections {
+  repeated string credential_ids = 1;
+  repeated string connection_ids = 2;
+}
+
+message ProbeConfig {
+  repeated NodeProbe nodes = 1;
+}
+
+// NodeProbe asks the Host that will dial an external Node to probe it.
+message NodeProbe {
+  string node_id = 1;
+  string kind = 2;                           // "socks"
+  string address = 3;                        // host:port
+  string username = 4;
+  string password = 5;
+  string echo_url = 6;
+}
+
+message EngineSwitch {}
+
+message PolicySnapshot {}
+
+message FetchArtifactRequest {
+  string name = 1;                           // as named in the manifest
+  string sha256 = 2;
+}
+
+message ArtifactChunk {
+  bytes data = 1;
+  int64 offset = 2;
+  int64 total_size = 3;
+}
+
+message UsageSnapshotBatch {}
+
+message UsageAck {
+  string meter_id = 1;
+  string source_instance_id = 2;
+  uint64 acked_through_sequence = 3;
+}
+
+message AgentAuditBatch {}
+
+message AuditAck {
+  uint64 acked_through_sequence = 1;
+}

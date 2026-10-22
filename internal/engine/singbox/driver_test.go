@@ -1,0 +1,215 @@
+// Copyright 2026 Packet Boats
+// SPDX-License-Identifier: Apache-2.0
+
+package singbox
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"testing"
+	"time"
+)
+
+// These tests run the real engine. Set CATBOAT_TEST_SINGBOX to a sing-box
+// binary from an official release; without it they are skipped.
+
+func testDriver(t *testing.T) (*Driver, string) {
+	t.Helper()
+	bin := os.Getenv("CATBOAT_TEST_SINGBOX")
+	if bin == "" {
+		t.Skip("CATBOAT_TEST_SINGBOX is not set")
+	}
+	out, err := exec.Command(bin, "version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`sing-box version (\S+)`).FindSubmatch(out)
+	if m == nil {
+		t.Fatalf("unexpected version output: %s", out)
+	}
+	version := string(m[1])
+	d := &Driver{StateDir: t.TempDir(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	dir := d.engineDir(version)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.binary(version), raw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	os.WriteFile(filepath.Join(dir, "binary.sha256"), []byte(hex.EncodeToString(sum[:])), 0o644)
+	t.Cleanup(d.Shutdown)
+	return d, version
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func config(port int) []byte {
+	return []byte(fmt.Sprintf(`{"log":{"level":"warn"},
+"inbounds":[{"type":"mixed","tag":"in","listen":"127.0.0.1","listen_port":%d}],
+"route":{"rules":[{"network":["tcp","udp"],"action":"reject"}]}}`, port))
+}
+
+func release(rev uint64, version string, cfg []byte) Release {
+	sum := sha256.Sum256(cfg)
+	return Release{Revision: rev, ConfigDigest: hex.EncodeToString(sum[:]), EngineVersion: version}
+}
+
+func listening(port int) bool {
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+func code(err error) string {
+	var se *StepError
+	if errors.As(err, &se) {
+		return se.Code
+	}
+	return ""
+}
+
+func deploy(t *testing.T, d *Driver, rel Release, cfg []byte) {
+	t.Helper()
+	ctx := context.Background()
+	if err := d.Prepare(ctx, rel, cfg); err != nil {
+		t.Fatalf("prepare %d: %v", rel.Revision, err)
+	}
+	if err := d.Activate(ctx, rel.Revision, rel.ConfigDigest); err != nil {
+		t.Fatalf("activate %d: %v", rel.Revision, err)
+	}
+	if err := d.Commit(rel.Revision); err != nil {
+		t.Fatalf("commit %d: %v", rel.Revision, err)
+	}
+}
+
+func runningRevision(d *Driver) uint64 {
+	r, _, _ := d.Running()
+	if r == nil {
+		return 0
+	}
+	return r.Revision
+}
+
+// Test 7: an invalid configuration is refused at prepare and nothing that is
+// running changes.
+func TestDriverInvalidConfigKeepsRunning(t *testing.T) {
+	d, v := testDriver(t)
+	p1 := freePort(t)
+	cfg1 := config(p1)
+	deploy(t, d, release(1, v, cfg1), cfg1)
+	if !listening(p1) {
+		t.Fatal("revision 1 is not serving")
+	}
+	before, _ := os.Readlink(d.currentLink())
+
+	bad := []byte(`{"inbounds":[{"type":"no-such-inbound","tag":"x"}]}`)
+	err := d.Prepare(context.Background(), release(2, v, bad), bad)
+	if code(err) != "engine_check_failed" {
+		t.Fatalf("prepare of an invalid config: got %v, want engine_check_failed", err)
+	}
+	if after, _ := os.Readlink(d.currentLink()); after != before {
+		t.Fatalf("current changed from %s to %s", before, after)
+	}
+	if _, err := os.Stat(filepath.Join(d.releasesDir(), releaseName(2, release(2, v, bad).ConfigDigest))); !os.IsNotExist(err) {
+		t.Fatal("a release directory was left for the invalid config")
+	}
+	if err := d.Activate(context.Background(), 2, release(2, v, bad).ConfigDigest); code(err) != "not_prepared" {
+		t.Fatalf("activate of an unprepared revision: got %v, want not_prepared", err)
+	}
+	if runningRevision(d) != 1 || !listening(p1) {
+		t.Fatal("revision 1 stopped serving")
+	}
+
+	wrong := release(3, v, cfg1)
+	wrong.ConfigDigest = "00" + wrong.ConfigDigest[2:]
+	if err := d.Prepare(context.Background(), wrong, cfg1); code(err) != "config_digest_mismatch" {
+		t.Fatalf("prepare with a wrong digest: got %v", err)
+	}
+}
+
+// Test 7: a configuration that passes "sing-box check" but does not start is
+// replaced by last-known-good, and the Agent reports that it rolled back.
+func TestDriverActivateFailureRestoresLKG(t *testing.T) {
+	d, v := testDriver(t)
+	p1, p2 := freePort(t), freePort(t)
+	cfg1, cfg2 := config(p1), config(p2)
+	deploy(t, d, release(1, v, cfg1), cfg1)
+
+	rel2 := release(2, v, cfg2)
+	if err := d.Prepare(context.Background(), rel2, cfg2); err != nil {
+		t.Fatal(err)
+	}
+	// Something else takes the new port between prepare and activate.
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	err = d.Activate(context.Background(), 2, rel2.ConfigDigest)
+	var se *StepError
+	if !errors.As(err, &se) || se.Code != "engine_start_failed" || !se.RolledBack {
+		t.Fatalf("activate with the port taken: got %v, want engine_start_failed with rollback", err)
+	}
+	if runningRevision(d) != 1 || !listening(p1) {
+		t.Fatal("last-known-good is not serving after the failed activate")
+	}
+	if d.LKGRevision() != 1 {
+		t.Fatalf("lkg revision %d, want 1", d.LKGRevision())
+	}
+}
+
+// A release that starts but is not committed (its path check failed) is
+// rolled back on request.
+func TestDriverRollbackAfterActivate(t *testing.T) {
+	d, v := testDriver(t)
+	p1, p2 := freePort(t), freePort(t)
+	cfg1, cfg2 := config(p1), config(p2)
+	deploy(t, d, release(1, v, cfg1), cfg1)
+
+	rel2 := release(2, v, cfg2)
+	ctx := context.Background()
+	if err := d.Prepare(ctx, rel2, cfg2); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Activate(ctx, 2, rel2.ConfigDigest); err != nil {
+		t.Fatal(err)
+	}
+	if runningRevision(d) != 2 || !listening(p2) {
+		t.Fatal("revision 2 is not serving")
+	}
+	if err := d.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if runningRevision(d) != 1 || !listening(p1) || listening(p2) {
+		t.Fatal("rollback did not restore revision 1")
+	}
+	if err := d.Commit(2); code(err) != "not_running" {
+		t.Fatalf("commit of a rolled back revision: got %v", err)
+	}
+}
