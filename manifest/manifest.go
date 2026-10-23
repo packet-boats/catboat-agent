@@ -1,10 +1,10 @@
 // Copyright 2026 Packet Boats
 // SPDX-License-Identifier: Apache-2.0
 
-// Package manifest defines the signed engine release manifest.
+// Package manifest defines the signed release manifest.
 // Each Catboat release ships one manifest that pins the SHA-256 of every
-// official engine binary it supports. The Agent installs nothing that the
-// manifest does not list.
+// official engine binary it supports, and one for the Agent's own releases.
+// The Agent installs nothing that a manifest does not list.
 package manifest
 
 import (
@@ -22,7 +22,7 @@ const SchemaVersion = 1
 
 type Manifest struct {
 	Schema   int       `json:"schema"`
-	Engine   string    `json:"engine"` // "singbox"
+	Engine   string    `json:"engine"` // "singbox", or "catboat-agent" for the Agent itself
 	IssuedAt time.Time `json:"issued_at"`
 	Releases []Release `json:"releases"`
 }

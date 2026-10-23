@@ -85,6 +85,7 @@ message AgentEnvelope {
     EngineInstallEvent engine_install = 16;
     CertificateKeyReady certificate_key = 17;  // answer to GenerateCertificateKey
     ServedCertificates served_certificates = 18; // the certificates the engine serves now
+    AgentUpgradeEvent agent_upgrade = 19;    // progress of an Agent upgrade, and why it was rolled back
   }
 }
 
@@ -115,6 +116,8 @@ message ControllerEnvelope {
     GenerateCertificateKey generate_certificate_key = 24; // make a key on the Host: a CSR, or a pinned self-signed certificate
     InstallCertificate install_certificate = 25; // install a chain; a renewal needs no new revision
     ControlPlaneEndpoints endpoints = 26;    // the control plane nodes to try
+    AgentUpgrade upgrade_agent = 27;         // replace this Agent with a signed release
+    AgentUpgradeConfirm confirm_agent_upgrade = 28; // the upgraded Agent passed probation; keep it
   }
 }
 
@@ -382,6 +385,45 @@ message PolicySnapshot {
   // last message received from the control plane.
   uint32 offline_fail_closed_hours = 5;
   uint32 refresh_window_seconds = 6;         // credential refresh window, 900 by default
+}
+
+// AgentUpgrade replaces the Agent without touching the engine, which keeps
+// running. The manifest lists the Agent's release for each platform
+// ("catboat-agent" as its engine) and is checked like an engine manifest,
+// against the keys built into the running Agent; the binary comes over
+// FetchArtifact. The Agent stages it, switches to it and restarts. The new
+// Agent runs on probation: unless its own checks pass and
+// AgentUpgradeConfirm arrives within probation_seconds, it switches back
+// to the previous release and restarts that.
+message AgentUpgrade {
+  string version = 1;                        // higher than the running Agent's
+  bytes manifest = 2;                        // canonical JSON, see manifest package
+  bytes manifest_signature = 3;              // Ed25519 over manifest
+  uint32 probation_seconds = 4;              // 0: 300
+  string control_plane_version = 5;          // the Agent refuses a version newer than this
+}
+
+message AgentUpgradeConfirm {
+  string version = 1;
+}
+
+message AgentUpgradeEvent {
+  enum Stage {
+    STAGE_UNSPECIFIED = 0;
+    STAGED = 1;                              // fetched and checked, not running yet
+    RESTARTING = 2;
+    PROBATION = 3;                           // sent by the new Agent
+    CONFIRMED = 4;
+    ROLLED_BACK = 5;                         // sent by the previous Agent after switching back
+    REJECTED = 6;                            // refused before staging
+  }
+  Stage stage = 1;
+  string from_version = 2;
+  string to_version = 3;
+  // manifest_signature_invalid, version_not_in_manifest, sha256_mismatch,
+  // agent_version_not_allowed, insufficient_disk, probation_failed ...
+  string error_code = 4;
+  string error_detail = 5;
 }
 
 // ControlPlaneEndpoints lists the nodes of a control plane with a standby.
