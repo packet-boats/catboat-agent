@@ -464,15 +464,25 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 		a.Log.Info("closed connections on request", "connections", n)
 		return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Enforcement{Enforcement: ack}}
 	default:
-		// A message this Agent does not know: say so and keep the stream up.
-		var field uint32
-		if u := msg.ProtoReflect().GetUnknown(); len(u) > 0 {
-			if num, _, n := protowire.ConsumeTag(u); n > 0 {
-				field = uint32(num)
-			}
-		}
-		return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Unsupported{Unsupported: &agentv1.Unsupported{FieldNumber: field}}}
+		return unsupported(msg)
 	}
+}
+
+// unsupported answers a message this Agent does not handle, so that the
+// stream stays up. The message is either one the protocol defines but this
+// Agent does not act on yet, or one from a newer protocol that arrives as an
+// unknown field; both are named by their field number.
+func unsupported(msg *agentv1.ControllerEnvelope) *agentv1.AgentEnvelope {
+	var field uint32
+	m := msg.ProtoReflect()
+	if fd := m.WhichOneof(m.Descriptor().Oneofs().ByName("body")); fd != nil {
+		field = uint32(fd.Number())
+	} else if u := m.GetUnknown(); len(u) > 0 {
+		if num, _, n := protowire.ConsumeTag(u); n > 0 {
+			field = uint32(num)
+		}
+	}
+	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Unsupported{Unsupported: &agentv1.Unsupported{FieldNumber: field}}}
 }
 
 func (a *Agent) installEngine(ctx context.Context, m *agentv1.EngineInstall) *agentv1.AgentEnvelope {
