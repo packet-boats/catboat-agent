@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"syscall"
@@ -251,13 +252,19 @@ func TestDriverEngineOutlivesAgent(t *testing.T) {
 
 // With a unit, the engine runs under systemd: it outlives the Agent, is
 // adopted from the unit, comes back after it is killed, and stops with Stop.
-// It needs systemd and root, and is skipped otherwise.
+// It needs systemd and root, and is skipped otherwise. With
+// CATBOAT_TEST_ENGINE_USER the engine runs as that user.
 func TestDriverEngineUnit(t *testing.T) {
 	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() || os.Geteuid() != 0 {
 		t.Skip("needs systemd and root")
 	}
 	d, v := testDriver(t)
 	d.Unit = fmt.Sprintf("chantey@test%d.service", os.Getpid())
+	if d.User = os.Getenv("CATBOAT_TEST_ENGINE_USER"); d.User != "" {
+		// The engine's user has to get through the directories above the
+		// state directory, as through /var/lib.
+		os.Chmod(filepath.Dir(d.StateDir), 0o755)
+	}
 	p1 := freePort(t)
 	cfg1 := config(p1)
 	deploy(t, d, release(1, v, cfg1), cfg1)
@@ -265,9 +272,19 @@ func TestDriverEngineUnit(t *testing.T) {
 	if got := d.unitPID(); got != pid || pid == 0 {
 		t.Fatalf("the unit's main PID is %d, the engine's %d", got, pid)
 	}
+	if d.User != "" {
+		u, err := user.Lookup(d.User)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+		if !regexp.MustCompile(`(?m)^Uid:\t` + u.Uid + `\t`).Match(status) {
+			t.Fatalf("the engine does not run as %s (uid %s):\n%s", d.User, u.Uid, status)
+		}
+	}
 
 	d.Shutdown()
-	next := &Driver{StateDir: d.StateDir, Log: d.Log, Unit: d.Unit}
+	next := &Driver{StateDir: d.StateDir, Log: d.Log, Unit: d.Unit, User: d.User}
 	t.Cleanup(next.Stop)
 	if err := next.Resume(context.Background()); err != nil {
 		t.Fatal(err)

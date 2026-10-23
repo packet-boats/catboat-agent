@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"os/user"
 	"strings"
 	"syscall"
 	"time"
@@ -76,6 +77,7 @@ func main() {
 		devUsage := fs.Duration("dev-usage-interval", 0, "development only: how often usage is read and reported (default 10s)")
 		devBeat := fs.Duration("dev-heartbeat-interval", 0, "development only: how often the Agent reports while connected (default 15s)")
 		unit := fs.String("engine-systemd", "auto", "run the engine as a systemd unit of its own: yes, no, or auto (yes when systemd runs the system and the Agent runs as root)")
+		engineUser := fs.String("engine-user", "chantey", "unprivileged user the engine unit runs as; if the default user does not exist, the engine runs as root")
 		fs.Parse(os.Args[2:])
 		var engineSystemd bool
 		switch *unit {
@@ -87,6 +89,18 @@ func main() {
 		default:
 			log.Error("--engine-systemd must be yes, no or auto")
 			os.Exit(2)
+		}
+		if _, err := user.Lookup(*engineUser); err != nil {
+			explicit := false
+			fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "engine-user" })
+			if explicit {
+				log.Error("no such engine user", "user", *engineUser)
+				os.Exit(2)
+			}
+			if engineSystemd {
+				log.Warn("the engine runs as root: create the system user to run it unprivileged", "user", *engineUser)
+			}
+			*engineUser = ""
 		}
 		if *devClock != "" {
 			clock.UseOffsetFile(*devClock)
@@ -110,7 +124,7 @@ func main() {
 			os.Exit(1)
 		}
 		a := &control.Agent{StateDir: *dir, Version: version, SourceAddress: *src, TrustedKeys: keys, Log: log,
-			ChaosUsage: os.Getenv("CATBOAT_LAB_CHAOS") == "usage", EngineSystemd: engineSystemd}
+			ChaosUsage: os.Getenv("CATBOAT_LAB_CHAOS") == "usage", EngineSystemd: engineSystemd, EngineUser: *engineUser}
 		if *meter != "" {
 			a.MeterInterfaces = strings.Split(*meter, ",")
 		}

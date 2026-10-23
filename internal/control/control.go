@@ -59,6 +59,9 @@ type Agent struct {
 	// EngineSystemd runs the engine as a systemd unit of its own,
 	// chantey@<host>.service, instead of as a child process.
 	EngineSystemd bool
+	// EngineUser is the unprivileged user the engine unit runs as; empty is
+	// root.
+	EngineUser string
 
 	dir     *state.Dir
 	ids     identity.Store
@@ -99,7 +102,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.EngineSystemd {
 		id := strings.ReplaceAll(a.enr.HostID, "-", "")
 		a.driver.Unit = "chantey@" + id[:min(8, len(id))] + ".service"
-		a.Log.Info("the engine runs as a systemd unit", "unit", a.driver.Unit)
+		a.driver.User = a.EngineUser
+		a.Log.Info("the engine runs as a systemd unit", "unit", a.driver.Unit, "user", a.EngineUser)
 	}
 	if err := a.usage.Open(a.driver); err != nil {
 		return err

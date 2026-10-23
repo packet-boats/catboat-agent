@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -119,6 +120,11 @@ type Driver struct {
 	// unit leaves it running. Empty runs the engine as a child process in a
 	// process group of its own.
 	Unit string
+	// User, with Unit, is the unprivileged user the engine runs as. The
+	// Agent lets it through the state directory to the configuration it
+	// runs and the engine binary, and to nothing else there. Empty runs the
+	// engine as root, in the same sandbox.
+	User string
 
 	// ssmMu is held while users are added or removed and while counters are
 	// read, so a reading always belongs to the generation it is filed under.
@@ -606,6 +612,9 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 	bin := d.binary(rel.EngineVersion)
 	exited := make(chan struct{})
 	if d.Unit != "" {
+		if err := d.letEngineRead(bin); err != nil {
+			return fmt.Errorf("engine user %s: %w", d.User, err)
+		}
 		pid, err := d.startUnit(ctx, bin, cfg)
 		if err != nil {
 			return err
@@ -795,15 +804,89 @@ func (d *Driver) startUnit(ctx context.Context, bin, cfg string) (int, error) {
 		"-p", "StandardOutput=append:" + d.engineLog(),
 		"-p", "StandardError=append:" + d.engineLog(),
 		"-p", "TimeoutStopSec=5s",
-		"-p", "LimitNOFILE=1048576",
-		"--", bin, "run", "-c", cfg, "-D", d.StateDir}
+		"-p", "LimitNOFILE=1048576"}
+	if d.User != "" {
+		args = append(args, "-p", "User="+d.User)
+	}
+	for _, p := range sandbox {
+		args = append(args, "-p", p)
+	}
+	args = append(args, "--", bin, "run", "-c", cfg, "-D", d.StateDir)
 	if out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput(); err != nil {
 		return 0, fmt.Errorf("systemd-run %s: %s", d.Unit, sanitize(string(out)))
 	}
 	if pid := d.unitPID(); pid > 0 {
 		return pid, nil
 	}
-	return 0, errors.New("engine exited during start; see engine.log")
+	return 0, fmt.Errorf("engine exited during start; see engine.log and journalctl -u %s", d.Unit)
+}
+
+// sandbox is what the engine unit may do: bind its ports, read its
+// configuration and use the network, and little else.
+var sandbox = []string{
+	"NoNewPrivileges=yes",
+	"CapabilityBoundingSet=CAP_NET_BIND_SERVICE",
+	"AmbientCapabilities=CAP_NET_BIND_SERVICE",
+	"ProtectSystem=strict",
+	"ProtectHome=read-only",
+	"PrivateDevices=yes",
+	"ProtectKernelTunables=yes",
+	"ProtectKernelModules=yes",
+	"ProtectKernelLogs=yes",
+	"ProtectControlGroups=yes",
+	"ProtectClock=yes",
+	"ProtectHostname=yes",
+	"RestrictNamespaces=yes",
+	"RestrictRealtime=yes",
+	"RestrictSUIDSGID=yes",
+	"LockPersonality=yes",
+	"MemoryDenyWriteExecute=yes",
+	"RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK",
+	"SystemCallArchitectures=native",
+	"SystemCallFilter=@system-service",
+}
+
+// letEngineRead gives d.User's group a way through the state directory to
+// the running configuration and to bin: search only on the directories,
+// read on config.json. Everything else in the state directory stays the
+// Agent's alone.
+func (d *Driver) letEngineRead(bin string) error {
+	if d.User == "" {
+		return nil
+	}
+	u, err := user.Lookup(d.User)
+	if err != nil {
+		return err
+	}
+	gid, err := strconv.Atoi(u.Gid)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.EvalSymlinks(d.currentLink())
+	if err != nil {
+		return err
+	}
+	for _, p := range []struct {
+		path string
+		mode os.FileMode
+	}{
+		{d.StateDir, 0o710},
+		{d.releasesDir(), 0o710},
+		{rel, 0o710},
+		{filepath.Join(rel, "config.json"), 0o640},
+		{filepath.Join(d.StateDir, "engines"), 0o710},
+		{filepath.Join(d.StateDir, "engines", EngineName), 0o710},
+		{filepath.Dir(bin), 0o710},
+		{bin, 0o750},
+	} {
+		if err := os.Chown(p.path, -1, gid); err != nil {
+			return err
+		}
+		if err := os.Chmod(p.path, p.mode); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // unitPID returns the main PID of d.Unit, or 0 when it is not running.
