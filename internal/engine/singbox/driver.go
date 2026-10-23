@@ -113,6 +113,12 @@ type Driver struct {
 	StateDir string
 	Log      *slog.Logger
 	Hooks    Hooks
+	// Unit, when set, is the systemd unit the engine runs as, for example
+	// "chantey@3f2a9c1e.service". It is started with systemd-run, so the
+	// engine has a cgroup of its own and stopping or restarting the Agent's
+	// unit leaves it running. Empty runs the engine as a child process in a
+	// process group of its own.
+	Unit string
 
 	// ssmMu is held while users are added or removed and while counters are
 	// read, so a reading always belongs to the generation it is filed under.
@@ -139,6 +145,7 @@ func (d *Driver) currentLink() string { return filepath.Join(d.StateDir, "curren
 func (d *Driver) lkgLink() string     { return filepath.Join(d.StateDir, "lkg") }
 func (d *Driver) usersFile() string   { return filepath.Join(d.StateDir, "users.json") }
 func (d *Driver) pidFile() string     { return filepath.Join(d.StateDir, "engine.pid") }
+func (d *Driver) engineLog() string   { return filepath.Join(d.StateDir, "engine.log") }
 
 func releaseName(rev uint64, digest string) string {
 	if len(digest) > 12 {
@@ -368,7 +375,7 @@ func (d *Driver) adopt(ctx context.Context, rel *Release, pid int, users map[str
 	d.cmd, d.adopted, d.exited, d.running, d.stopping, d.startedAt = nil, pid, exited, rel, false, 0
 	d.mu.Unlock()
 	go d.watch(pid, exited)
-	if err := d.waitReady(ctx, rel, nil, exited); err != nil {
+	if err := d.waitReady(ctx, rel, exited); err != nil {
 		return err
 	}
 	if api, ok := apiOf(filepath.Join(d.currentLink(), "config.json")); ok {
@@ -597,23 +604,35 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 	d.stop()
 	cfg := filepath.Join(d.currentLink(), "config.json")
 	bin := d.binary(rel.EngineVersion)
-	cmd := exec.Command(bin, "run", "-c", cfg, "-D", d.StateDir)
-	logf, err := os.OpenFile(filepath.Join(d.StateDir, "engine.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	cmd.Stdout, cmd.Stderr = logf, logf
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		logf.Close()
-		return err
-	}
-	state.WriteJSON(d.pidFile(), pidRecord{PID: cmd.Process.Pid, Binary: bin}, 0o600)
 	exited := make(chan struct{})
-	d.mu.Lock()
-	d.cmd, d.adopted, d.exited, d.running, d.stopping, d.startedAt = cmd, 0, exited, rel, false, 0
-	d.mu.Unlock()
-	go d.wait(cmd, exited, logf)
+	if d.Unit != "" {
+		pid, err := d.startUnit(ctx, bin, cfg)
+		if err != nil {
+			return err
+		}
+		state.WriteJSON(d.pidFile(), pidRecord{PID: pid, Binary: bin}, 0o600)
+		d.mu.Lock()
+		d.cmd, d.adopted, d.exited, d.running, d.stopping, d.startedAt = nil, pid, exited, rel, false, 0
+		d.mu.Unlock()
+		go d.watch(pid, exited)
+	} else {
+		cmd := exec.Command(bin, "run", "-c", cfg, "-D", d.StateDir)
+		logf, err := os.OpenFile(d.engineLog(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		cmd.Stdout, cmd.Stderr = logf, logf
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			logf.Close()
+			return err
+		}
+		state.WriteJSON(d.pidFile(), pidRecord{PID: cmd.Process.Pid, Binary: bin}, 0o600)
+		d.mu.Lock()
+		d.cmd, d.adopted, d.exited, d.running, d.stopping, d.startedAt = cmd, 0, exited, rel, false, 0
+		d.mu.Unlock()
+		go d.wait(cmd, exited, logf)
+	}
 
 	fail := func(err error) error {
 		d.stop()
@@ -622,7 +641,7 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 		d.mu.Unlock()
 		return err
 	}
-	if err := d.waitReady(ctx, rel, cmd, exited); err != nil {
+	if err := d.waitReady(ctx, rel, exited); err != nil {
 		return fail(err)
 	}
 	if api, ok := apiOf(cfg); ok {
@@ -642,7 +661,7 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 	return nil
 }
 
-func (d *Driver) waitReady(ctx context.Context, rel *Release, cmd *exec.Cmd, exited chan struct{}) error {
+func (d *Driver) waitReady(ctx context.Context, rel *Release, exited chan struct{}) error {
 	cfg, err := os.ReadFile(filepath.Join(d.currentLink(), "config.json"))
 	if err != nil {
 		return err
@@ -741,6 +760,16 @@ func (d *Driver) stop() {
 		return
 	default:
 	}
+	if d.Unit != "" && d.unitPID() == pid {
+		// systemd sends SIGTERM, and SIGKILL after the unit's stop timeout.
+		if out, err := exec.Command("systemctl", "stop", d.Unit).CombinedOutput(); err != nil {
+			d.Log.Warn("could not stop the engine unit", "unit", d.Unit, "err", sanitize(string(out)))
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+		<-exited
+		os.Remove(d.pidFile())
+		return
+	}
 	syscall.Kill(-pid, syscall.SIGTERM)
 	select {
 	case <-exited:
@@ -749,6 +778,42 @@ func (d *Driver) stop() {
 		<-exited
 	}
 	os.Remove(d.pidFile())
+}
+
+// startUnit runs the engine as d.Unit and returns its main PID. Restarting
+// is the Agent's job, as for a child process, so the unit does not restart
+// on its own and is removed once it stops.
+func (d *Driver) startUnit(ctx context.Context, bin, cfg string) (int, error) {
+	if d.unitPID() > 0 {
+		// An engine this process did not adopt still runs under the name.
+		exec.CommandContext(ctx, "systemctl", "stop", d.Unit).Run()
+	}
+	// A unit left failed by an earlier engine would keep the name taken.
+	exec.CommandContext(ctx, "systemctl", "reset-failed", d.Unit).Run()
+	args := []string{"--unit=" + d.Unit, "--collect", "--quiet",
+		"--description=Catboat engine (" + d.StateDir + ")",
+		"-p", "StandardOutput=append:" + d.engineLog(),
+		"-p", "StandardError=append:" + d.engineLog(),
+		"-p", "TimeoutStopSec=5s",
+		"-p", "LimitNOFILE=1048576",
+		"--", bin, "run", "-c", cfg, "-D", d.StateDir}
+	if out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput(); err != nil {
+		return 0, fmt.Errorf("systemd-run %s: %s", d.Unit, sanitize(string(out)))
+	}
+	if pid := d.unitPID(); pid > 0 {
+		return pid, nil
+	}
+	return 0, errors.New("engine exited during start; see engine.log")
+}
+
+// unitPID returns the main PID of d.Unit, or 0 when it is not running.
+func (d *Driver) unitPID() int {
+	out, err := exec.Command("systemctl", "show", "-p", "MainPID", "--value", d.Unit).Output()
+	if err != nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+	return pid
 }
 
 // Shutdown takes final snapshots when the Agent exits and leaves the engine

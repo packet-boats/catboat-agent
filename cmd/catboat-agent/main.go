@@ -75,7 +75,19 @@ func main() {
 		devClock := fs.String("dev-clock-file", "", "development only: file holding a clock offset such as +26h")
 		devUsage := fs.Duration("dev-usage-interval", 0, "development only: how often usage is read and reported (default 10s)")
 		devBeat := fs.Duration("dev-heartbeat-interval", 0, "development only: how often the Agent reports while connected (default 15s)")
+		unit := fs.String("engine-systemd", "auto", "run the engine as a systemd unit of its own: yes, no, or auto (yes when systemd runs the system and the Agent runs as root)")
 		fs.Parse(os.Args[2:])
+		var engineSystemd bool
+		switch *unit {
+		case "yes":
+			engineSystemd = true
+		case "no":
+		case "auto":
+			engineSystemd = systemdBooted() && os.Geteuid() == 0
+		default:
+			log.Error("--engine-systemd must be yes, no or auto")
+			os.Exit(2)
+		}
 		if *devClock != "" {
 			clock.UseOffsetFile(*devClock)
 			log.Warn("development clock is on; business time follows the offset file", "file", *devClock)
@@ -98,7 +110,7 @@ func main() {
 			os.Exit(1)
 		}
 		a := &control.Agent{StateDir: *dir, Version: version, SourceAddress: *src, TrustedKeys: keys, Log: log,
-			ChaosUsage: os.Getenv("CATBOAT_LAB_CHAOS") == "usage"}
+			ChaosUsage: os.Getenv("CATBOAT_LAB_CHAOS") == "usage", EngineSystemd: engineSystemd}
 		if *meter != "" {
 			a.MeterInterfaces = strings.Split(*meter, ",")
 		}
@@ -112,6 +124,12 @@ func main() {
 		printUsage()
 		os.Exit(2)
 	}
+}
+
+// systemdBooted reports whether systemd runs the system, as sd_booted does.
+func systemdBooted() bool {
+	fi, err := os.Stat("/run/systemd/system")
+	return err == nil && fi.IsDir()
 }
 
 func printUsage() {

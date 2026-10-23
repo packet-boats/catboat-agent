@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -245,5 +246,50 @@ func TestDriverEngineOutlivesAgent(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	if listening(p1) {
 		t.Fatal("the engine is still serving after Stop")
+	}
+}
+
+// With a unit, the engine runs under systemd: it outlives the Agent, is
+// adopted from the unit, comes back after it is killed, and stops with Stop.
+// It needs systemd and root, and is skipped otherwise.
+func TestDriverEngineUnit(t *testing.T) {
+	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() || os.Geteuid() != 0 {
+		t.Skip("needs systemd and root")
+	}
+	d, v := testDriver(t)
+	d.Unit = fmt.Sprintf("chantey@test%d.service", os.Getpid())
+	p1 := freePort(t)
+	cfg1 := config(p1)
+	deploy(t, d, release(1, v, cfg1), cfg1)
+	_, pid, _ := d.Running()
+	if got := d.unitPID(); got != pid || pid == 0 {
+		t.Fatalf("the unit's main PID is %d, the engine's %d", got, pid)
+	}
+
+	d.Shutdown()
+	next := &Driver{StateDir: d.StateDir, Log: d.Log, Unit: d.Unit}
+	t.Cleanup(next.Stop)
+	if err := next.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, _ := next.Running(); got != pid || !listening(p1) {
+		t.Fatalf("the next Agent runs engine %d, want the adopted %d", got, pid)
+	}
+
+	syscall.Kill(pid, syscall.SIGKILL)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, got, _ := next.Running(); got != pid && got != 0 && next.unitPID() == got && listening(p1) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the engine did not come back under its unit after it was killed")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	next.Stop()
+	if next.unitPID() != 0 || listening(p1) {
+		t.Fatal("the engine unit still runs after Stop")
 	}
 }

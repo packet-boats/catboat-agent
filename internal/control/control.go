@@ -15,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -55,6 +56,9 @@ type Agent struct {
 	MeterInterfaces []string
 	// ChaosUsage makes usage reporting reorder and repeat batches (lab only).
 	ChaosUsage bool
+	// EngineSystemd runs the engine as a systemd unit of its own,
+	// chantey@<host>.service, instead of as a child process.
+	EngineSystemd bool
 
 	dir     *state.Dir
 	ids     identity.Store
@@ -92,6 +96,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.audit = &auditlog.Log{Dir: a.StateDir, Log: a.Log}
 	a.usage = &usage.Service{StateDir: a.StateDir, Log: a.Log, Audit: a.audit, Interfaces: a.MeterInterfaces, Chaos: a.ChaosUsage}
 	a.driver = &singbox.Driver{StateDir: a.StateDir, Log: a.Log, Hooks: a.usage}
+	if a.EngineSystemd {
+		id := strings.ReplaceAll(a.enr.HostID, "-", "")
+		a.driver.Unit = "chantey@" + id[:min(8, len(id))] + ".service"
+		a.Log.Info("the engine runs as a systemd unit", "unit", a.driver.Unit)
+	}
 	if err := a.usage.Open(a.driver); err != nil {
 		return err
 	}
