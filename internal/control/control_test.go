@@ -5,6 +5,7 @@ package control
 
 import (
 	"log/slog"
+	"slices"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -78,5 +79,41 @@ func TestCheckTerm(t *testing.T) {
 	b := &Agent{Log: log, dir: a.dir, enr: a.enr, audit: a.audit, ctl: saved}
 	if b.checkTerm(env(0, 4)) == nil {
 		t.Error("a restarted Agent accepted a command from before the restore")
+	}
+}
+
+func TestEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	log := slog.New(slog.DiscardHandler)
+	a := &Agent{Log: log, dir: &state.Dir{Path: dir}, enr: &state.Enrollment{HostID: "h1", Server: "cp.example:7443"},
+		audit: &auditlog.Log{Dir: dir, Log: log}, ctl: &state.Controller{}}
+	if got := a.servers(); !slices.Equal(got, []string{"cp.example:7443"}) {
+		t.Errorf("without a list: %v", got)
+	}
+	a.setEndpoints(&agentv1.ControlPlaneEndpoints{Addresses: []string{"10.0.0.1:7443", "no-port", "10.0.0.2:7443", "10.0.0.1:7443"}})
+	want := []string{"10.0.0.1:7443", "10.0.0.2:7443", "cp.example:7443"}
+	if got := a.servers(); !slices.Equal(got, want) {
+		t.Errorf("servers %v, want %v", got, want)
+	}
+	// The enrolled address is not tried twice.
+	a.setEndpoints(&agentv1.ControlPlaneEndpoints{Addresses: []string{"cp.example:7443", "10.0.0.2:7443"}})
+	if got := a.servers(); !slices.Equal(got, []string{"cp.example:7443", "10.0.0.2:7443"}) {
+		t.Errorf("servers %v", got)
+	}
+	// A new term keeps the list, and both survive a restart.
+	if err := a.checkTerm(&agentv1.ControllerEnvelope{ControllerTerm: 2}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := a.dir.LoadController()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Term != 2 || !slices.Equal(saved.Endpoints, []string{"cp.example:7443", "10.0.0.2:7443"}) {
+		t.Errorf("saved %+v", saved)
+	}
+	// An empty list goes back to the enrolled address.
+	a.setEndpoints(&agentv1.ControlPlaneEndpoints{})
+	if got := a.servers(); !slices.Equal(got, []string{"cp.example:7443"}) {
+		t.Errorf("after an empty list: %v", got)
 	}
 }

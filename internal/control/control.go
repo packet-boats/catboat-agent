@@ -15,6 +15,8 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,7 +45,7 @@ var HeartbeatInterval = 15 * time.Second
 
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
-	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term"}
+	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints"}
 
 type Agent struct {
 	StateDir      string
@@ -132,9 +134,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.worker(ctx)
 
 	backoff := time.Second
+	next := 0 // index into servers()
 	for ctx.Err() == nil {
+		servers := a.servers()
+		server := servers[next%len(servers)]
 		start := time.Now()
-		err := a.session(ctx)
+		err := a.session(ctx, server)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -146,29 +151,75 @@ func (a *Agent) Run(ctx context.Context) error {
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
 		}
-		a.Log.Warn("control stream ended; reconnecting", "err", err, "in", backoff)
+		// Try the next node at once; back off only after trying them all.
+		next = (next + 1) % len(servers)
+		wait := backoff
+		if next != 0 {
+			wait = time.Second
+		}
+		a.Log.Warn("control stream ended; reconnecting", "server", server, "err", err, "in", wait)
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(backoff + time.Duration(rand.Int64N(int64(time.Second)))):
+		case <-time.After(wait + time.Duration(rand.Int64N(int64(time.Second)))):
 		}
-		backoff = min(backoff*2, time.Minute)
+		if next == 0 {
+			backoff = min(backoff*2, time.Minute)
+		}
 	}
 	return nil
 }
 
-func (a *Agent) dial() (*grpc.ClientConn, error) {
+// servers returns the control plane addresses to try, in order: the nodes
+// from ControlPlaneEndpoints, then the address the Agent enrolled with, so
+// that a wrong list cannot cut the Agent off.
+func (a *Agent) servers() []string {
+	a.ctlMu.Lock()
+	defer a.ctlMu.Unlock()
+	out := slices.Clone(a.ctl.Endpoints)
+	if !slices.Contains(out, a.enr.Server) {
+		out = append(out, a.enr.Server)
+	}
+	return out
+}
+
+// setEndpoints keeps the control plane nodes to try. Addresses that are not
+// host:port are dropped.
+func (a *Agent) setEndpoints(m *agentv1.ControlPlaneEndpoints) {
+	var list []string
+	for _, addr := range m.Addresses {
+		if _, _, err := net.SplitHostPort(addr); err != nil || slices.Contains(list, addr) {
+			a.Log.Warn("ignoring a control plane endpoint", "address", addr)
+			continue
+		}
+		list = append(list, addr)
+	}
+	a.ctlMu.Lock()
+	defer a.ctlMu.Unlock()
+	if slices.Equal(list, a.ctl.Endpoints) {
+		return
+	}
+	next := &state.Controller{Generation: a.ctl.Generation, Term: a.ctl.Term, Endpoints: list}
+	if err := a.dir.SaveController(next); err != nil {
+		a.Log.Error("could not save the control plane endpoints", "err", err)
+		return
+	}
+	a.ctl = next
+	a.Log.Info("control plane endpoints updated", "endpoints", list)
+}
+
+func (a *Agent) dial(server string) (*grpc.ClientConn, error) {
 	tlsConf, err := a.ids.ClientTLS(a.enr.ServerName)
 	if err != nil {
 		return nil, err
 	}
-	return grpc.NewClient(a.enr.Server,
+	return grpc.NewClient(server,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsConf)),
 		grpc.WithContextDialer(enroll.Dialer(a.SourceAddress)))
 }
 
-func (a *Agent) session(ctx context.Context) error {
-	cc, err := a.dial()
+func (a *Agent) session(ctx context.Context, server string) error {
+	cc, err := a.dial(server)
 	if err != nil {
 		return err
 	}
@@ -184,7 +235,7 @@ func (a *Agent) session(ctx context.Context) error {
 		} else {
 			// The stream must present the new certificate.
 			cc.Close()
-			if cc, err = a.dial(); err != nil {
+			if cc, err = a.dial(server); err != nil {
 				return err
 			}
 			defer cc.Close()
@@ -202,7 +253,7 @@ func (a *Agent) session(ctx context.Context) error {
 	a.sendMu.Lock()
 	a.stream = stream
 	a.sendMu.Unlock()
-	a.Log.Info("connected to control plane", "server", a.enr.Server)
+	a.Log.Info("connected to control plane", "server", server)
 
 	if err := a.heartbeat(); err != nil {
 		return err
@@ -293,7 +344,7 @@ func (a *Agent) checkTerm(msg *agentv1.ControllerEnvelope) error {
 	if g == a.ctl.Generation && t == a.ctl.Term {
 		return nil
 	}
-	next := &state.Controller{Generation: g, Term: t}
+	next := &state.Controller{Generation: g, Term: t, Endpoints: a.ctl.Endpoints}
 	if err := a.dir.SaveController(next); err != nil {
 		// Without the record a restarted Agent could accept the old leader.
 		return fmt.Errorf("could not save the controller term: %w", err)
@@ -497,6 +548,9 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 		return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Budgets{Budgets: st}}
 	case *agentv1.ControllerEnvelope_Policy:
 		a.usage.SetPolicy(b.Policy)
+		return nil
+	case *agentv1.ControllerEnvelope_Endpoints:
+		a.setEndpoints(b.Endpoints)
 		return nil
 	case *agentv1.ControllerEnvelope_Close:
 		start := time.Now()

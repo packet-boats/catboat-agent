@@ -38,6 +38,9 @@ type Controller struct {
 	// compared generation first.
 	Generation uint64 `json:"generation"`
 	Term       uint64 `json:"term"`
+	// Endpoints are the control plane nodes to try, in order, from
+	// ControlPlaneEndpoints; empty means the enrolled address only.
+	Endpoints []string `json:"endpoints,omitempty"`
 }
 
 type Dir struct {
