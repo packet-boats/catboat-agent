@@ -33,7 +33,6 @@ installed engines, and `releases/` with the `current` and `lkg` links.
 
 ```sh
 install -m 755 catboat-agent /usr/local/bin/
-useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin chantey
 catboat-agent enroll ...
 install -m 644 packaging/systemd/catboat-agent.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now catboat-agent
@@ -45,9 +44,12 @@ with only `CAP_NET_BIND_SERVICE` and a read-only system. The engine outlives
 the Agent: `systemctl restart catboat-agent` keeps every connection, and the new
 Agent process takes over the running engine with its counters. Stopping the
 engine unit stops the Host from serving until the Agent starts it again.
-Without the `chantey` user the engine runs as root in the same sandbox;
-`--engine-systemd no` runs it as a child process instead, which also outlives
-an Agent that exits but not a stop of the Agent's unit.
+`catboat-agent enroll`, run as root, creates the `chantey` system user if it
+does not exist (the Agent's unit keeps `/etc` read-only, so the service
+cannot). If the user is still missing when the Agent starts the engine, it
+runs as root, in the same sandbox, with a warning in the Agent's log. `--engine-systemd no` runs the engine as a child process
+instead, which also outlives an Agent that exits but not a stop of the
+Agent's unit.
 
 ## Layout
 

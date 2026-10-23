@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"os/user"
 	"strings"
@@ -34,7 +35,10 @@ var (
 	trustedManifestKeys = ""
 )
 
-const defaultStateDir = "/var/lib/catboat-agent"
+const (
+	defaultStateDir   = "/var/lib/catboat-agent"
+	defaultEngineUser = "chantey"
+)
 
 func main() {
 	if len(os.Args) < 2 {
@@ -59,6 +63,15 @@ func main() {
 			fmt.Fprintln(os.Stderr, "enroll needs --server, --token and --ca-sha256")
 			os.Exit(2)
 		}
+		// The Agent's own unit keeps /etc read-only, so the engine's user is
+		// created here, where enroll runs as root from a shell.
+		if systemdBooted() && os.Geteuid() == 0 {
+			if created, err := ensureUser(defaultEngineUser); err != nil {
+				log.Warn("could not create the engine's system user; create it before starting the Agent", "user", defaultEngineUser, "err", err)
+			} else if created {
+				log.Info("created the engine's system user", "user", defaultEngineUser)
+			}
+		}
 		e, err := enroll.Run(ctx, enroll.Options{
 			Server: *server, ServerName: *serverName, Token: *token, CAFingerprint: *ca,
 			StateDir: *dir, SourceAddress: *src, AgentVersion: version,
@@ -77,7 +90,7 @@ func main() {
 		devUsage := fs.Duration("dev-usage-interval", 0, "development only: how often usage is read and reported (default 10s)")
 		devBeat := fs.Duration("dev-heartbeat-interval", 0, "development only: how often the Agent reports while connected (default 15s)")
 		unit := fs.String("engine-systemd", "auto", "run the engine as a systemd unit of its own: yes, no, or auto (yes when systemd runs the system and the Agent runs as root)")
-		engineUser := fs.String("engine-user", "chantey", "unprivileged user the engine unit runs as; if the default user does not exist, the engine runs as root")
+		engineUser := fs.String("engine-user", defaultEngineUser, "unprivileged user the engine unit runs as; enroll creates the default user")
 		fs.Parse(os.Args[2:])
 		var engineSystemd bool
 		switch *unit {
@@ -97,10 +110,15 @@ func main() {
 				log.Error("no such engine user", "user", *engineUser)
 				os.Exit(2)
 			}
-			if engineSystemd {
-				log.Warn("the engine runs as root: create the system user to run it unprivileged", "user", *engineUser)
+			if !engineSystemd {
+				*engineUser = ""
+			} else if _, err := ensureUser(*engineUser); err != nil {
+				log.Warn("the engine runs as root: its system user is missing and could not be created here; run catboat-agent enroll as root, or create it with useradd --system",
+					"user", *engineUser, "err", err)
+				*engineUser = ""
+			} else {
+				log.Info("created the engine's system user", "user", *engineUser)
 			}
-			*engineUser = ""
 		}
 		if *devClock != "" {
 			clock.UseOffsetFile(*devClock)
@@ -138,6 +156,24 @@ func main() {
 		printUsage()
 		os.Exit(2)
 	}
+}
+
+// ensureUser creates name as a system user without a home or login shell
+// unless it exists, and reports whether it created it.
+func ensureUser(name string) (bool, error) {
+	if _, err := user.Lookup(name); err == nil {
+		return false, nil
+	}
+	group := "--user-group"
+	if _, err := user.LookupGroup(name); err == nil {
+		group = "--gid=" + name // left behind by an earlier userdel
+	}
+	out, err := exec.Command("useradd", "--system", group, "--no-create-home",
+		"--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", name).CombinedOutput()
+	if err != nil {
+		return false, fmt.Errorf("useradd: %s", strings.TrimSpace(string(out)))
+	}
+	return true, nil
 }
 
 // systemdBooted reports whether systemd runs the system, as sd_booted does.
