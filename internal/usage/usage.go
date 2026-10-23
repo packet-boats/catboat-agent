@@ -32,8 +32,9 @@ import (
 )
 
 // Interval is the SSM polling period: at most one interval is lost when
-// the engine crashes.
-const Interval = 10 * time.Second
+// the engine crashes. Labs shorten it with catboat-agent run
+// --dev-usage-interval.
+var Interval = 10 * time.Second
 
 // maxQueue is the length at which the snapshot queue is compacted. Snapshots
 // are cumulative, so dropping the ones between two kept snapshots of the same

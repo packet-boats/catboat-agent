@@ -36,8 +36,9 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/usage"
 )
 
-// HeartbeatInterval is how often the Agent reports while connected.
-const HeartbeatInterval = 15 * time.Second
+// HeartbeatInterval is how often the Agent reports while connected. Labs
+// shorten it with catboat-agent run --dev-heartbeat-interval.
+var HeartbeatInterval = 15 * time.Second
 
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",

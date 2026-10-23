@@ -15,11 +15,13 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 	_ "time/tzdata" // billing time zones also in minimal containers
 
 	"github.com/packet-boats/catboat-agent/internal/clock"
 	"github.com/packet-boats/catboat-agent/internal/control"
 	"github.com/packet-boats/catboat-agent/internal/enroll"
+	"github.com/packet-boats/catboat-agent/internal/usage"
 	"github.com/packet-boats/catboat-agent/manifest"
 )
 
@@ -35,7 +37,7 @@ const defaultStateDir = "/var/lib/catboat-agent"
 
 func main() {
 	if len(os.Args) < 2 {
-		usage()
+		printUsage()
 		os.Exit(2)
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -71,10 +73,24 @@ func main() {
 		src := fs.String("source-address", "", "local address to connect from (optional)")
 		meter := fs.String("meter-interfaces", "", "comma-separated interfaces metered as hop_interface (default: all but lo)")
 		devClock := fs.String("dev-clock-file", "", "development only: file holding a clock offset such as +26h")
+		devUsage := fs.Duration("dev-usage-interval", 0, "development only: how often usage is read and reported (default 10s)")
+		devBeat := fs.Duration("dev-heartbeat-interval", 0, "development only: how often the Agent reports while connected (default 15s)")
 		fs.Parse(os.Args[2:])
 		if *devClock != "" {
 			clock.UseOffsetFile(*devClock)
 			log.Warn("development clock is on; business time follows the offset file", "file", *devClock)
+		}
+		if *devUsage > 0 {
+			if *devUsage < time.Second || (24*time.Hour)%*devUsage != 0 {
+				log.Error("--dev-usage-interval must be at least 1s and divide a day")
+				os.Exit(2)
+			}
+			usage.Interval = *devUsage
+			log.Warn("development usage interval is on", "interval", *devUsage)
+		}
+		if *devBeat > 0 {
+			control.HeartbeatInterval = max(*devBeat, time.Second)
+			log.Warn("development heartbeat interval is on", "interval", control.HeartbeatInterval)
 		}
 		keys, err := manifest.ParsePublicKeys(trustedManifestKeys)
 		if err != nil {
@@ -93,11 +109,11 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	default:
-		usage()
+		printUsage()
 		os.Exit(2)
 	}
 }
 
-func usage() {
+func printUsage() {
 	fmt.Fprintln(os.Stderr, "usage: catboat-agent enroll|run|version [flags]")
 }
