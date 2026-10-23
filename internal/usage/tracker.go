@@ -15,8 +15,8 @@ import (
 )
 
 // tracker follows the API Service connection stream of the running engine.
-// It is used for enforcement only: closing a removed user's connections
-// (design 7.3 rule 5), per-second budget counting and max_ips_per_device.
+// It is used for enforcement only: closing a removed user's connections,
+// per-second budget counting and max_ips_per_device.
 // Billing always comes from SSM.
 type tracker struct {
 	svc *Service
@@ -33,7 +33,7 @@ type tracker struct {
 
 type conn struct {
 	info singbox.ConnInfo
-	src  string // address, or /64 for IPv6 (design 4.7)
+	src  string // address, or /64 for IPv6
 	seen time.Time
 	// counted is the connection's total that budgets already saw: its
 	// total when it was listed, plus every update since.
@@ -167,8 +167,7 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 }
 
 // checkSources keeps a device within max_ips_per_device on this Host: the
-// sources that appeared last are closed, and each closing is audited
-// (design 7.4, test 16).
+// sources that appeared last are closed, and each closing is audited.
 func (t *tracker) checkSources(user string) {
 	limit := t.svc.maxIPs(user)
 	if limit == 0 {

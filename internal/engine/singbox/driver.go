@@ -3,7 +3,7 @@
 
 // Package singbox drives the official sing-box binary: install from the signed
 // manifest, check, run, switch releases atomically and roll back to
-// last-known-good (design 5.3, 5.4).
+// last-known-good.
 package singbox
 
 import (
@@ -41,8 +41,10 @@ type ManagedInbound struct {
 func (in ManagedInbound) ssm() SSM { return SSM{Port: in.SSMPort, Path: in.SSMPath} }
 
 // Hooks lets the Agent's metering and local policy take part in every change
-// to the SSM user lists (design 7.3 rules 3, 5 and 10). The driver calls them
-// while it holds the SSM lock, so they must not call WithSSM or Resync.
+// to the SSM user lists: the adds after every engine start, removals (final
+// snapshot first) and re-adds, which reset a user's counters. The driver
+// calls them while it holds the SSM lock, so they must not call WithSSM or
+// Resync.
 type Hooks interface {
 	// Effective narrows the users the control plane wants on an inbound to
 	// those the Agent's local policy allows now (expiry, budget slices).
@@ -308,7 +310,7 @@ func (d *Driver) restoreLKG(ctx context.Context) error {
 // Resume continues whatever "current" points to after an Agent restart. An
 // engine that kept running while the Agent was down is adopted, not
 // restarted: its counters and GetStartedAt stay, so usage continues in the
-// same epoch and nobody is disconnected (design 7.3 rule 2).
+// same epoch and nobody is disconnected.
 func (d *Driver) Resume(ctx context.Context) error {
 	target, err := os.Readlink(d.currentLink())
 	if err != nil {
@@ -455,9 +457,8 @@ func (d *Driver) Resync(ctx context.Context) error {
 
 // syncInbound makes an inbound's SSM users equal to want (name -> uPSK).
 // Users already present with the same key are left alone, because re-adding
-// a user resets its counters (design 7.3 rule 10). Removal follows rule 5:
-// final snapshot, delete, then close the user's open connections. The caller
-// holds ssmMu.
+// a user resets its counters. Removal takes a final snapshot, deletes the
+// user, then closes the user's open connections. The caller holds ssmMu.
 func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, want map[string]string) error {
 	ssm := in.ssm()
 	have, err := ssm.Users(ctx)
@@ -585,8 +586,8 @@ func (d *Driver) SyncUsers(ctx context.Context, want map[string]map[string]strin
 }
 
 // restart stops the engine, starts it with rel and re-adds the managed users
-// before returning, because every start leaves managed inbounds empty
-// (design 7.3 rule 3, 5.4). A planned stop takes final snapshots first.
+// before returning, because every start leaves managed inbounds empty. A
+// planned stop takes final snapshots first.
 func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map[string]string) error {
 	d.ssmMu.Lock()
 	defer d.ssmMu.Unlock()
@@ -708,8 +709,7 @@ func (d *Driver) wait(cmd *exec.Cmd, exited chan struct{}, logf *os.File) {
 }
 
 // restartAfterExit restarts an engine that exited on its own. Its counters
-// since the last poll are lost (design 7.3 rule 7: at most one interval,
-// never counted twice).
+// since the last poll are lost: at most one interval, never counted twice.
 func (d *Driver) restartAfterExit(rel *Release, cause error) {
 	d.Log.Warn("engine exited unexpectedly, restarting", "err", cause)
 	d.mu.Lock()

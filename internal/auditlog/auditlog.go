@@ -3,9 +3,9 @@
 
 // Package auditlog keeps the actions the Agent takes on its own, such as
 // blocking a device whose budget slice expired while offline, and reports
-// them to the control plane once it can (design 12.4: "恢复后补报"). Every
+// them to the control plane once it can reach it again. Every
 // event has a sequence number, so a resend is stored once, and the queue is
-// a hash chain (8.3): each event names the hash of the one before, so the
+// a hash chain: each event names the hash of the one before, so the
 // control plane notices an event changed or removed on the Host.
 package auditlog
 

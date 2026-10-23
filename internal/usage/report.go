@@ -65,7 +65,7 @@ func (s *Service) Report(ctx context.Context, client agentv1.AgentControlClient)
 			// connection and may have missed it.
 			if !drained || time.Since(drainedAt) > 30*time.Second {
 				// Tell the control plane the backlog is in, so it can settle
-				// offline usage before it hands out new slices (design 12.4).
+				// offline usage before it hands out new slices.
 				if err := st.Send(&agentv1.UsageSnapshotBatch{}); err != nil {
 					return err
 				}

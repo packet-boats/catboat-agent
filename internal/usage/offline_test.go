@@ -12,7 +12,7 @@ import (
 )
 
 // Fail-closed refuses new connections after the tenant's limit without the
-// control plane and admits them again at the next contact (design 12.4).
+// control plane and admits them again at the next contact.
 func TestOfflineFailClosed(t *testing.T) {
 	s, e := newService(t)
 	ctx := context.Background()

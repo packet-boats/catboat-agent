@@ -25,7 +25,7 @@ import (
 // EngineName is the engine identifier used in manifests and the protocol.
 const EngineName = "singbox"
 
-// InstallError carries a stable code for the control plane (test 10).
+// InstallError carries a stable code for the control plane.
 type InstallError struct {
 	Code   string
 	Detail string

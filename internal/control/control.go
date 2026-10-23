@@ -3,7 +3,7 @@
 
 // Package control keeps the Agent's long-lived stream to the control plane
 // and carries out the commands that arrive on it. The Agent always dials
-// out, so Hosts never open a management port (design 9.3).
+// out, so Hosts never open a management port.
 package control
 
 import (
@@ -95,7 +95,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	a.usage.OnBudgetStatus(func(st *agentv1.BudgetStatus) {
-		// Unsolicited: a slice ran low or the local policy changed (7.4).
+		// Unsolicited: a budget slice ran low or the local policy changed.
 		if err := a.send(&agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Budgets{Budgets: st}}); err != nil {
 			a.Log.Debug("budget status not sent", "err", err)
 		}
@@ -159,7 +159,7 @@ func (a *Agent) session(ctx context.Context) error {
 
 	if a.ids.NeedsRenewal(time.Now()) {
 		// A certificate that expired while offline renews here too; the
-		// control plane re-authenticates it (design 12.4).
+		// control plane re-authenticates it.
 		if err := a.renew(ctx, client); err != nil {
 			a.Log.Warn("certificate renewal failed", "err", err)
 		} else {
@@ -359,7 +359,7 @@ func bodyKey(msg *agentv1.ControllerEnvelope) string {
 }
 
 // handle runs one command. A command that was already completed under the
-// same operation ID is answered from memory, not run again (design 5.4).
+// same operation ID is answered from memory, not run again.
 func (a *Agent) handle(ctx context.Context, msg *agentv1.ControllerEnvelope) *agentv1.AgentEnvelope {
 	key := ""
 	if msg.OperationId != "" {
@@ -588,7 +588,7 @@ func (a *Agent) credentials(ctx context.Context, c *agentv1.CredentialChange) *a
 		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, c.UserPsk, false)
 	case agentv1.CredentialChange_REVOKE, agentv1.CredentialChange_SUSPEND:
 		// The removal takes a final snapshot, deletes the user and closes
-		// its open connections (design 7.3 rule 5).
+		// its open connections.
 		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, "", true)
 	default:
 		err = errors.New("unknown action")

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package enroll registers this Host with the control plane using a one-time
-// token and the pinned CA fingerprint from the install command (design 10.1).
+// token and the pinned CA fingerprint from the install command.
 package enroll
 
 import (

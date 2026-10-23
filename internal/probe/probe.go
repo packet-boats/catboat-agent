@@ -3,7 +3,7 @@
 
 // Package probe runs capability and path checks from this Host. Probes run
 // on the Host that will dial the resource, because allow lists, NAT and the
-// egress address depend on where the connection starts (design 2.2).
+// egress address depend on where the connection starts.
 package probe
 
 import (

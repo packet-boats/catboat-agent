@@ -1,7 +1,7 @@
 // Copyright 2026 Packet Boats
 // SPDX-License-Identifier: Apache-2.0
 
-// Package manifest defines the signed engine release manifest (design 5.3).
+// Package manifest defines the signed engine release manifest.
 // Each Catboat release ships one manifest that pins the SHA-256 of every
 // official engine binary it supports. The Agent installs nothing that the
 // manifest does not list.

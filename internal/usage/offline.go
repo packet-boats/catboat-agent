@@ -10,7 +10,7 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/clock"
 )
 
-// Offline rules (design 12.4). By default an ingress keeps admitting new
+// Offline rules. By default an ingress keeps admitting new
 // connections however long the control plane is away (fail-open). A tenant
 // may choose fail-closed after N hours: the Agent then removes its devices
 // from the engine, so new connections are refused, and keeps the existing

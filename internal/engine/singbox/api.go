@@ -19,8 +19,8 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// SSM is a client for one managed inbound's SSM API endpoint (always on
-// 127.0.0.1, design 4.5 invariant 6). The SSM API has no authentication.
+// SSM is a client for one managed inbound's SSM API endpoint. It is always
+// on 127.0.0.1, because the SSM API has no authentication.
 type SSM struct {
 	Port uint32
 	Path string // e.g. "/ingress-r1"
@@ -95,8 +95,8 @@ func (s SSM) Add(ctx context.Context, name, psk string) error {
 	return s.do(ctx, http.MethodPost, "/users", SSMUser{Username: name, UPSK: psk}, nil)
 }
 
-// Update changes a user's key. The counters are kept (sing-box source; not
-// yet tested, see design 7.3 rule 10).
+// Update changes a user's key. The counters are kept (per the sing-box
+// source; not yet tested).
 func (s SSM) Update(ctx context.Context, name, psk string) error {
 	return s.do(ctx, http.MethodPut, "/users/"+name, SSMUser{Username: name, UPSK: psk}, nil)
 }
@@ -117,7 +117,8 @@ type SSMStats struct {
 	Users         []SSMUser `json:"users"`
 }
 
-// Stats reads the counters. It never asks for clearing (design 7.3 rule 4).
+// Stats reads the counters. It never asks for clearing, so the counters stay
+// cumulative.
 func (s SSM) Stats(ctx context.Context) (SSMStats, error) {
 	var v SSMStats
 	err := s.do(ctx, http.MethodGet, "/stats", nil, &v)
@@ -160,7 +161,7 @@ func (a API) invoke(ctx context.Context, method string, in []byte) ([]byte, erro
 }
 
 // StartedAt returns GetStartedAt in Unix milliseconds. It changes on every
-// reload or restart and is the usage epoch (design 7.3).
+// reload or restart and is the usage epoch.
 func (a API) StartedAt(ctx context.Context) (int64, error) {
 	out, err := a.invoke(ctx, "GetStartedAt", []byte{})
 	if err != nil {

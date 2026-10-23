@@ -1,7 +1,7 @@
 // Copyright 2026 Packet Boats
 // SPDX-License-Identifier: Apache-2.0
 
-// Agent <-> control plane contract (design 9.3). This file is the public
+// Agent <-> control plane contract. This file is the public
 // contract. Until 1.0.0-alpha.1 it may still change; after the freeze only new
 // fields and new oneof branches are added, and field numbers never change.
 

@@ -116,7 +116,7 @@ func runningRevision(d *Driver) uint64 {
 	return r.Revision
 }
 
-// Test 7: an invalid configuration is refused at prepare and nothing that is
+// An invalid configuration is refused at prepare and nothing that is
 // running changes.
 func TestDriverInvalidConfigKeepsRunning(t *testing.T) {
 	d, v := testDriver(t)
@@ -153,7 +153,7 @@ func TestDriverInvalidConfigKeepsRunning(t *testing.T) {
 	}
 }
 
-// Test 7: a configuration that passes "sing-box check" but does not start is
+// A configuration that passes "sing-box check" but does not start is
 // replaced by last-known-good, and the Agent reports that it rolled back.
 func TestDriverActivateFailureRestoresLKG(t *testing.T) {
 	d, v := testDriver(t)

@@ -28,7 +28,7 @@ type Deployment struct {
 	LKGRevision    uint64 `json:"lkg_revision"`
 	EngineVersion  string `json:"engine_version"`
 	// Completed remembers the result of each (operation, phase) so that a
-	// repeated command is answered without being run again (design 5.4).
+	// repeated command is answered without being run again.
 	Completed map[string][]byte `json:"completed,omitempty"`
 }
 

@@ -1,7 +1,7 @@
 // Copyright 2026 Packet Boats
 // SPDX-License-Identifier: Apache-2.0
 
-// Agent <-> control plane contract (design 9.3). This file is the public
+// Agent <-> control plane contract. This file is the public
 // contract. Until 1.0.0-alpha.1 it may still change; after the freeze only new
 // fields and new oneof branches are added, and field numbers never change.
 
@@ -568,7 +568,7 @@ type AgentEnvelope struct {
 	AgentId          string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
 	OperationId      string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
 	ObservedRevision uint64                 `protobuf:"varint,3,opt,name=observed_revision,json=observedRevision,proto3" json:"observed_revision,omitempty"`
-	Generation       uint64                 `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"` // raised by an explicit operation after a restore (12.4)
+	Generation       uint64                 `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"` // raised by an explicit operation after a control plane restore
 	// Types that are valid to be assigned to Body:
 	//
 	//	*AgentEnvelope_Heartbeat
@@ -1000,7 +1000,7 @@ type ControllerEnvelope_Probes struct {
 }
 
 type ControllerEnvelope_EngineSwitch struct {
-	EngineSwitch *EngineSwitch `protobuf:"bytes,17,opt,name=engine_switch,json=engineSwitch,proto3,oneof"` // 1.1
+	EngineSwitch *EngineSwitch `protobuf:"bytes,17,opt,name=engine_switch,json=engineSwitch,proto3,oneof"` // not sent yet
 }
 
 type ControllerEnvelope_Policy struct {
@@ -1057,7 +1057,7 @@ func (*ControllerEnvelope_HeartbeatAck) isControllerEnvelope_Body() {}
 
 // HeartbeatAck tells the Agent the control plane is reachable and its
 // database took the heartbeat: the last such moment is the Agent's last
-// contact for the offline rules of PolicySnapshot (design 12.4).
+// contact for the offline rules of PolicySnapshot.
 type HeartbeatAck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ReceivedAt    *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=received_at,json=receivedAt,proto3" json:"received_at,omitempty"`
@@ -2044,7 +2044,7 @@ func (x *PrepareDeployment) GetPathChecks() []*PathCheck {
 }
 
 // ManagedInbound lists the users the Agent adds over SSM after every engine
-// start, before it reports ready (design 7.3 rule 3).
+// start, before it reports ready.
 type ManagedInbound struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	InboundTag      string                 `protobuf:"bytes,1,opt,name=inbound_tag,json=inboundTag,proto3" json:"inbound_tag,omitempty"`
@@ -2134,10 +2134,10 @@ type ManagedUser struct {
 	Name    string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`                      // credential ID; the SSM username
 	UserPsk string                 `protobuf:"bytes,2,opt,name=user_psk,json=userPsk,proto3" json:"user_psk,omitempty"` // base64
 	// The Agent removes the user at this time on its own, also while it is
-	// offline (design 12.4: expiry runs on the local clock).
+	// offline: expiry runs on the local clock.
 	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	// Distinct source addresses one device may hold open at once on this Host
-	// (IPv4 by address, IPv6 by /64); 0 means no limit (design 7.4).
+	// (IPv4 by address, IPv6 by /64); 0 means no limit.
 	MaxIps        uint32 `protobuf:"varint,4,opt,name=max_ips,json=maxIps,proto3" json:"max_ips,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2289,7 +2289,7 @@ func (x *PathCheck) GetExpectEgressAddress() string {
 
 // UsersSync replaces the users of the named managed inbounds on the running
 // release. Users already present with the same key are left alone, because
-// re-adding a user resets its counters (design 7.3 rule 10).
+// re-adding a user resets its counters.
 type UsersSync struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Inbounds      []*ManagedInbound      `protobuf:"bytes,1,rep,name=inbounds,proto3" json:"inbounds,omitempty"`
@@ -2993,14 +2993,14 @@ func (*EngineSwitch) Descriptor() ([]byte, []int) {
 
 // PolicySnapshot carries the settings the Agent needs to meter and enforce on
 // its own: day and period boundaries, and the factors that turn raw bytes
-// into quota bytes (1.0: always 1000).
+// into quota bytes (for now always 1000).
 type PolicySnapshot struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	BillingTimezone   string                 `protobuf:"bytes,1,opt,name=billing_timezone,json=billingTimezone,proto3" json:"billing_timezone,omitempty"`    // IANA name, e.g. "Asia/Shanghai"
 	PeriodAnchorDay   uint32                 `protobuf:"varint,2,opt,name=period_anchor_day,json=periodAnchorDay,proto3" json:"period_anchor_day,omitempty"` // 1-28
 	ChargePolicyRev   uint64                 `protobuf:"varint,3,opt,name=charge_policy_rev,json=chargePolicyRev,proto3" json:"charge_policy_rev,omitempty"`
 	ChargeFactorMilli map[string]uint32      `protobuf:"bytes,4,rep,name=charge_factor_milli,json=chargeFactorMilli,proto3" json:"charge_factor_milli,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"` // route instance -> factor; missing means 1000
-	// Offline behaviour (design 12.4). With the control plane out of reach for
+	// Offline behaviour. With the control plane out of reach for
 	// longer than offline_fail_closed_hours (0: never, the fail-open default),
 	// the ingress refuses new connections and keeps the existing ones; it
 	// opens again on reconnect. Hours count on the business clock from the
@@ -3255,7 +3255,7 @@ func (x *UsageSnapshotBatch) GetQueuedAfter() uint64 {
 	return 0
 }
 
-// UsageSnapshot is a cumulative, monotonic counter reading (design 7.3).
+// UsageSnapshot is a cumulative, monotonic counter reading.
 // (meter_id, source.instance_id, sequence) is unique; within one source
 // instance the totals never go down. Repeats and reordering are harmless.
 type UsageSnapshot struct {
@@ -3270,7 +3270,7 @@ type UsageSnapshot struct {
 	IntervalEnd               *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=interval_end,json=intervalEnd,proto3" json:"interval_end,omitempty"`
 	UplinkBytesTotal          int64                  `protobuf:"varint,9,opt,name=uplink_bytes_total,json=uplinkBytesTotal,proto3" json:"uplink_bytes_total,omitempty"`                         // towards the device's destination (hop_interface: received)
 	DownlinkBytesTotal        int64                  `protobuf:"varint,10,opt,name=downlink_bytes_total,json=downlinkBytesTotal,proto3" json:"downlink_bytes_total,omitempty"`                  // towards the device (hop_interface: sent)
-	ChargedUplinkBytesTotal   int64                  `protobuf:"varint,11,opt,name=charged_uplink_bytes_total,json=chargedUplinkBytesTotal,proto3" json:"charged_uplink_bytes_total,omitempty"` // quota bytes in this source instance (design 7.7)
+	ChargedUplinkBytesTotal   int64                  `protobuf:"varint,11,opt,name=charged_uplink_bytes_total,json=chargedUplinkBytesTotal,proto3" json:"charged_uplink_bytes_total,omitempty"` // quota bytes in this source instance
 	ChargedDownlinkBytesTotal int64                  `protobuf:"varint,12,opt,name=charged_downlink_bytes_total,json=chargedDownlinkBytesTotal,proto3" json:"charged_downlink_bytes_total,omitempty"`
 	ChargePolicyRev           uint64                 `protobuf:"varint,13,opt,name=charge_policy_rev,json=chargePolicyRev,proto3" json:"charge_policy_rev,omitempty"`
 	ConfigRevision            uint64                 `protobuf:"varint,14,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
@@ -3419,7 +3419,7 @@ type UsageSource struct {
 	Kind  string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"` // ssm-api, proc-net-dev
 	// ssm-api: "<GetStartedAt>:<generation>"; the generation counts every SSM
 	// add of the user, because a re-added user's counters start at 0 while
-	// GetStartedAt stays the same (design 7.3 rule 10).
+	// GetStartedAt stays the same.
 	InstanceId    string                 `protobuf:"bytes,2,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	StartedAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -3602,7 +3602,7 @@ type AgentAuditEvent struct {
 	Outcome      string                 `protobuf:"bytes,6,opt,name=outcome,proto3" json:"outcome,omitempty"` // succeeded, failed
 	Reason       string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
 	PayloadJson  string                 `protobuf:"bytes,8,opt,name=payload_json,json=payloadJson,proto3" json:"payload_json,omitempty"` // no secrets
-	// The Agent's own hash chain over its events (design 8.3): hash is the
+	// The Agent's own hash chain over its events: hash is the
 	// hex SHA-256 of the event's canonical JSON followed by prev_hash, and
 	// prev_hash is the hash of the event before it (64 zeros for the first).
 	// The control plane checks the chain on receipt and keeps both.

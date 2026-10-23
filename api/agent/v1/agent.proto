@@ -1,7 +1,7 @@
 // Copyright 2026 Packet Boats
 // SPDX-License-Identifier: Apache-2.0
 
-// Agent <-> control plane contract (design 9.3). This file is the public
+// Agent <-> control plane contract. This file is the public
 // contract. Until 1.0.0-alpha.1 it may still change; after the freeze only new
 // fields and new oneof branches are added, and field numbers never change.
 syntax = "proto3";
@@ -74,7 +74,7 @@ message AgentEnvelope {
   string agent_id = 1;
   string operation_id = 2;
   uint64 observed_revision = 3;
-  uint64 generation = 4;                     // raised by an explicit operation after a restore (12.4)
+  uint64 generation = 4;                     // raised by an explicit operation after a control plane restore
   oneof body {                               // usage and audit use their own streams
     Heartbeat heartbeat = 10;
     DeploymentEvent deployment = 11;
@@ -98,7 +98,7 @@ message ControllerEnvelope {
     CredentialChange credentials = 14;       // revoke and suspend take priority
     CloseConnections close = 15;
     ProbeConfig probes = 16;
-    EngineSwitch engine_switch = 17;         // 1.1
+    EngineSwitch engine_switch = 17;         // not sent yet
     PolicySnapshot policy = 18;
     VerifyDeployment verify = 19;            // run path checks for an activated revision
     EngineInstall install_engine = 20;       // install or upgrade the engine from the signed manifest
@@ -110,7 +110,7 @@ message ControllerEnvelope {
 
 // HeartbeatAck tells the Agent the control plane is reachable and its
 // database took the heartbeat: the last such moment is the Agent's last
-// contact for the offline rules of PolicySnapshot (design 12.4).
+// contact for the offline rules of PolicySnapshot.
 message HeartbeatAck {
   google.protobuf.Timestamp received_at = 1;
 }
@@ -235,7 +235,7 @@ message PrepareDeployment {
 }
 
 // ManagedInbound lists the users the Agent adds over SSM after every engine
-// start, before it reports ready (design 7.3 rule 3).
+// start, before it reports ready.
 message ManagedInbound {
   string inbound_tag = 1;
   string ssm_path = 2;                       // e.g. "/ingress-r1"
@@ -249,10 +249,10 @@ message ManagedUser {
   string name = 1;                           // credential ID; the SSM username
   string user_psk = 2;                       // base64
   // The Agent removes the user at this time on its own, also while it is
-  // offline (design 12.4: expiry runs on the local clock).
+  // offline: expiry runs on the local clock.
   google.protobuf.Timestamp expires_at = 3;
   // Distinct source addresses one device may hold open at once on this Host
-  // (IPv4 by address, IPv6 by /64); 0 means no limit (design 7.4).
+  // (IPv4 by address, IPv6 by /64); 0 means no limit.
   uint32 max_ips = 4;
 }
 
@@ -269,7 +269,7 @@ message PathCheck {
 
 // UsersSync replaces the users of the named managed inbounds on the running
 // release. Users already present with the same key are left alone, because
-// re-adding a user resets its counters (design 7.3 rule 10).
+// re-adding a user resets its counters.
 message UsersSync {
   repeated ManagedInbound inbounds = 1;
 }
@@ -352,13 +352,13 @@ message EngineSwitch {}
 
 // PolicySnapshot carries the settings the Agent needs to meter and enforce on
 // its own: day and period boundaries, and the factors that turn raw bytes
-// into quota bytes (1.0: always 1000).
+// into quota bytes (for now always 1000).
 message PolicySnapshot {
   string billing_timezone = 1;               // IANA name, e.g. "Asia/Shanghai"
   uint32 period_anchor_day = 2;              // 1-28
   uint64 charge_policy_rev = 3;
   map<string, uint32> charge_factor_milli = 4; // route instance -> factor; missing means 1000
-  // Offline behaviour (design 12.4). With the control plane out of reach for
+  // Offline behaviour. With the control plane out of reach for
   // longer than offline_fail_closed_hours (0: never, the fail-open default),
   // the ingress refuses new connections and keeps the existing ones; it
   // opens again on reconnect. Hours count on the business clock from the
@@ -384,7 +384,7 @@ message UsageSnapshotBatch {
   uint64 queued_after = 3;                   // snapshots still queued after this batch; 0: the backlog is sent
 }
 
-// UsageSnapshot is a cumulative, monotonic counter reading (design 7.3).
+// UsageSnapshot is a cumulative, monotonic counter reading.
 // (meter_id, source.instance_id, sequence) is unique; within one source
 // instance the totals never go down. Repeats and reordering are harmless.
 message UsageSnapshot {
@@ -398,7 +398,7 @@ message UsageSnapshot {
   google.protobuf.Timestamp interval_end = 8;
   int64 uplink_bytes_total = 9;              // towards the device's destination (hop_interface: received)
   int64 downlink_bytes_total = 10;           // towards the device (hop_interface: sent)
-  int64 charged_uplink_bytes_total = 11;     // quota bytes in this source instance (design 7.7)
+  int64 charged_uplink_bytes_total = 11;     // quota bytes in this source instance
   int64 charged_downlink_bytes_total = 12;
   uint64 charge_policy_rev = 13;
   uint64 config_revision = 14;
@@ -409,7 +409,7 @@ message UsageSource {
   string kind = 1;                           // ssm-api, proc-net-dev
   // ssm-api: "<GetStartedAt>:<generation>"; the generation counts every SSM
   // add of the user, because a re-added user's counters start at 0 while
-  // GetStartedAt stays the same (design 7.3 rule 10).
+  // GetStartedAt stays the same.
   string instance_id = 2;
   google.protobuf.Timestamp started_at = 3;
 }
@@ -437,7 +437,7 @@ message AgentAuditEvent {
   string outcome = 6;                        // succeeded, failed
   string reason = 7;
   string payload_json = 8;                   // no secrets
-  // The Agent's own hash chain over its events (design 8.3): hash is the
+  // The Agent's own hash chain over its events: hash is the
   // hex SHA-256 of the event's canonical JSON followed by prev_hash, and
   // prev_hash is the hash of the event before it (64 zeros for the first).
   // The control plane checks the chain on receipt and keeps both.

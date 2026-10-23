@@ -3,12 +3,12 @@
 
 // Package usage meters subscriber traffic at the ingress and enforces the
 // limits the Agent must keep on its own: local budget slices, expiry and
-// max_ips_per_device (design 7.2-7.4, 12.4).
+// max_ips_per_device.
 //
 // Counters come from the SSM API every 10 seconds. They are cumulative per
 // user and reset whenever a user is re-added or the engine restarts, so each
 // reading is filed under a source instance made of the engine's GetStartedAt
-// and the user's add generation (7.3 rules 2 and 10). The Agent turns readings
+// and the user's add generation. The Agent turns readings
 // into monotonic snapshots, persists them and reports them until the control
 // plane acknowledges them; the control plane counts each byte once.
 package usage
@@ -31,13 +31,13 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/state"
 )
 
-// Interval is the SSM polling period (design 7.2: at most one interval is
-// lost when the engine crashes).
+// Interval is the SSM polling period: at most one interval is lost when
+// the engine crashes.
 const Interval = 10 * time.Second
 
 // maxQueue is the length at which the snapshot queue is compacted. Snapshots
 // are cumulative, so dropping the ones between two kept snapshots of the same
-// source loses no bytes (7.3 rule 8); boundary snapshots are always kept.
+// source loses no bytes; boundary snapshots are always kept.
 const maxQueue = 5000
 
 // Engine is what the service needs from the sing-box driver.
@@ -51,7 +51,7 @@ type Service struct {
 	Log        *slog.Logger
 	Audit      *auditlog.Log
 	Interfaces []string // hop_interface meters; empty: every interface except lo
-	// Chaos makes the reporter shuffle and repeat batches (lab test 5 only).
+	// Chaos makes the reporter shuffle and repeat batches (lab tests only).
 	Chaos bool
 
 	engine Engine
@@ -220,7 +220,7 @@ func (s *Service) location() *time.Location {
 }
 
 // nextMidnight is the next day boundary in the billing time zone; period
-// boundaries are midnights too (design 7.3 rule 8).
+// boundaries are midnights too.
 func (s *Service) nextMidnight(now time.Time) time.Time {
 	t := now.In(s.location())
 	return time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, t.Location())
@@ -339,7 +339,7 @@ func (s *Service) pollLocked(ctx context.Context, v singbox.View, boundary bool,
 		}
 	}
 	for cred := range seen {
-		s.pending[cred] = 0 // calibrated against SSM (design 7.4)
+		s.pending[cred] = 0 // calibrated against SSM
 	}
 	return nil
 }

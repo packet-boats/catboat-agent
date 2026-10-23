@@ -11,8 +11,8 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/clock"
 )
 
-// A budget slice is a device's ceiling at this Host for one period (design
-// 7.4). The Agent enforces it without the control plane: it counts quota
+// A budget slice is a device's ceiling at this Host for one period. The
+// Agent enforces it without the control plane: it counts quota
 // bytes per second from connection events, recalibrates against SSM every
 // 10 seconds, and blocks the device here when the count reaches the ceiling
 // or the slice passes valid_until.

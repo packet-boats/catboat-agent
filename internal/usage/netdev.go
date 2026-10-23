@@ -13,8 +13,8 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/clock"
 )
 
-// hop_interface meters read the kernel's interface counters (L3 bytes,
-// design 7.1). They are cost and capacity figures and never enter quotas.
+// hop_interface meters read the kernel's interface counters (L3 bytes).
+// They are cost and capacity figures and never enter quotas.
 
 type ifCounters struct {
 	name   string
