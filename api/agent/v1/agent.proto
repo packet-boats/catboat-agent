@@ -254,6 +254,12 @@ message ManagedUser {
   // Distinct source addresses one device may hold open at once on this Host
   // (IPv4 by address, IPv6 by /64); 0 means no limit.
   uint32 max_ips = 4;
+  // inbound_credentials maps an inbound tag to this user's credential on an
+  // inbound other than Shadowsocks 2022, which keeps using user_psk. The
+  // value is read by the inbound's protocol: a UUID for VLESS (written
+  // "uuid:xtls-rprx-vision" with Vision) and VMess, "uuid:password" for
+  // TUIC, and a password or key for the others.
+  map<string, string> inbound_credentials = 5;
 }
 
 // PathCheck: dial the echo endpoint through a local probe inbound and compare
@@ -327,6 +333,7 @@ message CredentialChange {
   bool close_existing = 4;                   // true for REVOKE and SUSPEND
   string user_psk = 5;                       // ADD and RESUME
   repeated string inbound_tags = 6;
+  map<string, string> inbound_credentials = 7; // ADD and RESUME: inbound tag -> credential, as in ManagedUser
 }
 
 message CloseConnections {

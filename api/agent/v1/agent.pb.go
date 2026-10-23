@@ -2138,9 +2138,15 @@ type ManagedUser struct {
 	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	// Distinct source addresses one device may hold open at once on this Host
 	// (IPv4 by address, IPv6 by /64); 0 means no limit.
-	MaxIps        uint32 `protobuf:"varint,4,opt,name=max_ips,json=maxIps,proto3" json:"max_ips,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	MaxIps uint32 `protobuf:"varint,4,opt,name=max_ips,json=maxIps,proto3" json:"max_ips,omitempty"`
+	// inbound_credentials maps an inbound tag to this user's credential on an
+	// inbound other than Shadowsocks 2022, which keeps using user_psk. The
+	// value is read by the inbound's protocol: a UUID for VLESS (written
+	// "uuid:xtls-rprx-vision" with Vision) and VMess, "uuid:password" for
+	// TUIC, and a password or key for the others.
+	InboundCredentials map[string]string `protobuf:"bytes,5,rep,name=inbound_credentials,json=inboundCredentials,proto3" json:"inbound_credentials,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ManagedUser) Reset() {
@@ -2199,6 +2205,13 @@ func (x *ManagedUser) GetMaxIps() uint32 {
 		return x.MaxIps
 	}
 	return 0
+}
+
+func (x *ManagedUser) GetInboundCredentials() map[string]string {
+	if x != nil {
+		return x.InboundCredentials
+	}
+	return nil
 }
 
 // PathCheck: dial the echo endpoint through a local probe inbound and compare
@@ -2691,15 +2704,16 @@ func (x *QuotaBudget) GetUsedBytes() int64 {
 }
 
 type CredentialChange struct {
-	state            protoimpl.MessageState  `protogen:"open.v1"`
-	Action           CredentialChange_Action `protobuf:"varint,1,opt,name=action,proto3,enum=catboat.agent.v1.CredentialChange_Action" json:"action,omitempty"`
-	CredentialId     string                  `protobuf:"bytes,2,opt,name=credential_id,json=credentialId,proto3" json:"credential_id,omitempty"`
-	RouteInstanceIds []string                `protobuf:"bytes,3,rep,name=route_instance_ids,json=routeInstanceIds,proto3" json:"route_instance_ids,omitempty"`
-	CloseExisting    bool                    `protobuf:"varint,4,opt,name=close_existing,json=closeExisting,proto3" json:"close_existing,omitempty"` // true for REVOKE and SUSPEND
-	UserPsk          string                  `protobuf:"bytes,5,opt,name=user_psk,json=userPsk,proto3" json:"user_psk,omitempty"`                    // ADD and RESUME
-	InboundTags      []string                `protobuf:"bytes,6,rep,name=inbound_tags,json=inboundTags,proto3" json:"inbound_tags,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state              protoimpl.MessageState  `protogen:"open.v1"`
+	Action             CredentialChange_Action `protobuf:"varint,1,opt,name=action,proto3,enum=catboat.agent.v1.CredentialChange_Action" json:"action,omitempty"`
+	CredentialId       string                  `protobuf:"bytes,2,opt,name=credential_id,json=credentialId,proto3" json:"credential_id,omitempty"`
+	RouteInstanceIds   []string                `protobuf:"bytes,3,rep,name=route_instance_ids,json=routeInstanceIds,proto3" json:"route_instance_ids,omitempty"`
+	CloseExisting      bool                    `protobuf:"varint,4,opt,name=close_existing,json=closeExisting,proto3" json:"close_existing,omitempty"` // true for REVOKE and SUSPEND
+	UserPsk            string                  `protobuf:"bytes,5,opt,name=user_psk,json=userPsk,proto3" json:"user_psk,omitempty"`                    // ADD and RESUME
+	InboundTags        []string                `protobuf:"bytes,6,rep,name=inbound_tags,json=inboundTags,proto3" json:"inbound_tags,omitempty"`
+	InboundCredentials map[string]string       `protobuf:"bytes,7,rep,name=inbound_credentials,json=inboundCredentials,proto3" json:"inbound_credentials,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // ADD and RESUME: inbound tag -> credential, as in ManagedUser
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *CredentialChange) Reset() {
@@ -2770,6 +2784,13 @@ func (x *CredentialChange) GetUserPsk() string {
 func (x *CredentialChange) GetInboundTags() []string {
 	if x != nil {
 		return x.InboundTags
+	}
+	return nil
+}
+
+func (x *CredentialChange) GetInboundCredentials() map[string]string {
+	if x != nil {
+		return x.InboundCredentials
 	}
 	return nil
 }
@@ -3919,13 +3940,17 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\bssm_port\x18\x03 \x01(\rR\assmPort\x123\n" +
 	"\x05users\x18\x04 \x03(\v2\x1d.catboat.agent.v1.ManagedUserR\x05users\x12*\n" +
 	"\x11route_instance_id\x18\x05 \x01(\tR\x0frouteInstanceId\x12\x18\n" +
-	"\aingress\x18\x06 \x01(\bR\aingress\"\x90\x01\n" +
+	"\aingress\x18\x06 \x01(\bR\aingress\"\xbf\x02\n" +
 	"\vManagedUser\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\buser_psk\x18\x02 \x01(\tR\auserPsk\x129\n" +
 	"\n" +
 	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x17\n" +
-	"\amax_ips\x18\x04 \x01(\rR\x06maxIps\"\xf9\x01\n" +
+	"\amax_ips\x18\x04 \x01(\rR\x06maxIps\x12f\n" +
+	"\x13inbound_credentials\x18\x05 \x03(\v25.catboat.agent.v1.ManagedUser.InboundCredentialsEntryR\x12inboundCredentials\x1aE\n" +
+	"\x17InboundCredentialsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf9\x01\n" +
 	"\tPathCheck\x12*\n" +
 	"\x11route_instance_id\x18\x01 \x01(\tR\x0frouteInstanceId\x12#\n" +
 	"\rsocks_address\x18\x02 \x01(\tR\fsocksAddress\x12%\n" +
@@ -3965,14 +3990,18 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"used_bytes\x18\t \x01(\x03R\tusedBytes\x1aD\n" +
 	"\x16ChargeFactorMilliEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\xdd\x02\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\x91\x04\n" +
 	"\x10CredentialChange\x12A\n" +
 	"\x06action\x18\x01 \x01(\x0e2).catboat.agent.v1.CredentialChange.ActionR\x06action\x12#\n" +
 	"\rcredential_id\x18\x02 \x01(\tR\fcredentialId\x12,\n" +
 	"\x12route_instance_ids\x18\x03 \x03(\tR\x10routeInstanceIds\x12%\n" +
 	"\x0eclose_existing\x18\x04 \x01(\bR\rcloseExisting\x12\x19\n" +
 	"\buser_psk\x18\x05 \x01(\tR\auserPsk\x12!\n" +
-	"\finbound_tags\x18\x06 \x03(\tR\vinboundTags\"N\n" +
+	"\finbound_tags\x18\x06 \x03(\tR\vinboundTags\x12k\n" +
+	"\x13inbound_credentials\x18\a \x03(\v2:.catboat.agent.v1.CredentialChange.InboundCredentialsEntryR\x12inboundCredentials\x1aE\n" +
+	"\x17InboundCredentialsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"N\n" +
 	"\x06Action\x12\x16\n" +
 	"\x12ACTION_UNSPECIFIED\x10\x00\x12\a\n" +
 	"\x03ADD\x10\x01\x12\n" +
@@ -4100,7 +4129,7 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(ProtocolVersion)(0),             // 0: catboat.agent.v1.ProtocolVersion
 	(DeploymentPhase)(0),             // 1: catboat.agent.v1.DeploymentPhase
@@ -4151,9 +4180,11 @@ var file_agent_v1_agent_proto_goTypes = []any{
 	(*AgentAuditBatch)(nil),          // 46: catboat.agent.v1.AgentAuditBatch
 	(*AgentAuditEvent)(nil),          // 47: catboat.agent.v1.AgentAuditEvent
 	(*AuditAck)(nil),                 // 48: catboat.agent.v1.AuditAck
-	nil,                              // 49: catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
-	nil,                              // 50: catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
-	(*timestamppb.Timestamp)(nil),    // 51: google.protobuf.Timestamp
+	nil,                              // 49: catboat.agent.v1.ManagedUser.InboundCredentialsEntry
+	nil,                              // 50: catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
+	nil,                              // 51: catboat.agent.v1.CredentialChange.InboundCredentialsEntry
+	nil,                              // 52: catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
+	(*timestamppb.Timestamp)(nil),    // 53: google.protobuf.Timestamp
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
 	8,  // 0: catboat.agent.v1.EnrollRequest.facts:type_name -> catboat.agent.v1.HostFacts
@@ -4178,56 +4209,58 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	30, // 19: catboat.agent.v1.ControllerEnvelope.commit:type_name -> catboat.agent.v1.CommitDeployment
 	27, // 20: catboat.agent.v1.ControllerEnvelope.sync_users:type_name -> catboat.agent.v1.UsersSync
 	11, // 21: catboat.agent.v1.ControllerEnvelope.heartbeat_ack:type_name -> catboat.agent.v1.HeartbeatAck
-	51, // 22: catboat.agent.v1.HeartbeatAck.received_at:type_name -> google.protobuf.Timestamp
+	53, // 22: catboat.agent.v1.HeartbeatAck.received_at:type_name -> google.protobuf.Timestamp
 	0,  // 23: catboat.agent.v1.Heartbeat.protocol_version:type_name -> catboat.agent.v1.ProtocolVersion
 	13, // 24: catboat.agent.v1.Heartbeat.engine:type_name -> catboat.agent.v1.EngineStatus
 	8,  // 25: catboat.agent.v1.Heartbeat.facts:type_name -> catboat.agent.v1.HostFacts
-	51, // 26: catboat.agent.v1.Heartbeat.sent_at:type_name -> google.protobuf.Timestamp
+	53, // 26: catboat.agent.v1.Heartbeat.sent_at:type_name -> google.protobuf.Timestamp
 	1,  // 27: catboat.agent.v1.DeploymentEvent.phase:type_name -> catboat.agent.v1.DeploymentPhase
 	2,  // 28: catboat.agent.v1.DeploymentEvent.result:type_name -> catboat.agent.v1.Result
 	17, // 29: catboat.agent.v1.DeploymentEvent.probes:type_name -> catboat.agent.v1.ProbeResult
 	2,  // 30: catboat.agent.v1.EnforcementAck.result:type_name -> catboat.agent.v1.Result
 	17, // 31: catboat.agent.v1.ProbeResults.results:type_name -> catboat.agent.v1.ProbeResult
 	2,  // 32: catboat.agent.v1.ProbeResult.result:type_name -> catboat.agent.v1.Result
-	51, // 33: catboat.agent.v1.ProbeResult.checked_at:type_name -> google.protobuf.Timestamp
+	53, // 33: catboat.agent.v1.ProbeResult.checked_at:type_name -> google.protobuf.Timestamp
 	19, // 34: catboat.agent.v1.BudgetStatus.budgets:type_name -> catboat.agent.v1.BudgetUse
 	2,  // 35: catboat.agent.v1.EngineInstallEvent.result:type_name -> catboat.agent.v1.Result
 	24, // 36: catboat.agent.v1.PrepareDeployment.managed_inbounds:type_name -> catboat.agent.v1.ManagedInbound
 	26, // 37: catboat.agent.v1.PrepareDeployment.path_checks:type_name -> catboat.agent.v1.PathCheck
 	25, // 38: catboat.agent.v1.ManagedInbound.users:type_name -> catboat.agent.v1.ManagedUser
-	51, // 39: catboat.agent.v1.ManagedUser.expires_at:type_name -> google.protobuf.Timestamp
-	24, // 40: catboat.agent.v1.UsersSync.inbounds:type_name -> catboat.agent.v1.ManagedInbound
-	33, // 41: catboat.agent.v1.QuotaBudgetUpdate.budgets:type_name -> catboat.agent.v1.QuotaBudget
-	51, // 42: catboat.agent.v1.QuotaBudget.valid_from:type_name -> google.protobuf.Timestamp
-	51, // 43: catboat.agent.v1.QuotaBudget.valid_until:type_name -> google.protobuf.Timestamp
-	49, // 44: catboat.agent.v1.QuotaBudget.charge_factor_milli:type_name -> catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
-	33, // 45: catboat.agent.v1.QuotaBudget.next_period:type_name -> catboat.agent.v1.QuotaBudget
-	3,  // 46: catboat.agent.v1.CredentialChange.action:type_name -> catboat.agent.v1.CredentialChange.Action
-	37, // 47: catboat.agent.v1.ProbeConfig.nodes:type_name -> catboat.agent.v1.NodeProbe
-	50, // 48: catboat.agent.v1.PolicySnapshot.charge_factor_milli:type_name -> catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
-	43, // 49: catboat.agent.v1.UsageSnapshotBatch.snapshots:type_name -> catboat.agent.v1.UsageSnapshot
-	44, // 50: catboat.agent.v1.UsageSnapshot.source:type_name -> catboat.agent.v1.UsageSource
-	51, // 51: catboat.agent.v1.UsageSnapshot.interval_end:type_name -> google.protobuf.Timestamp
-	51, // 52: catboat.agent.v1.UsageSource.started_at:type_name -> google.protobuf.Timestamp
-	47, // 53: catboat.agent.v1.AgentAuditBatch.events:type_name -> catboat.agent.v1.AgentAuditEvent
-	51, // 54: catboat.agent.v1.AgentAuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	4,  // 55: catboat.agent.v1.Enrollment.Enroll:input_type -> catboat.agent.v1.EnrollRequest
-	9,  // 56: catboat.agent.v1.AgentControl.Connect:input_type -> catboat.agent.v1.AgentEnvelope
-	40, // 57: catboat.agent.v1.AgentControl.FetchArtifact:input_type -> catboat.agent.v1.FetchArtifactRequest
-	6,  // 58: catboat.agent.v1.AgentControl.RenewCertificate:input_type -> catboat.agent.v1.RenewCertificateRequest
-	42, // 59: catboat.agent.v1.AgentControl.ReportUsage:input_type -> catboat.agent.v1.UsageSnapshotBatch
-	46, // 60: catboat.agent.v1.AgentControl.ReportAudit:input_type -> catboat.agent.v1.AgentAuditBatch
-	5,  // 61: catboat.agent.v1.Enrollment.Enroll:output_type -> catboat.agent.v1.EnrollResponse
-	10, // 62: catboat.agent.v1.AgentControl.Connect:output_type -> catboat.agent.v1.ControllerEnvelope
-	41, // 63: catboat.agent.v1.AgentControl.FetchArtifact:output_type -> catboat.agent.v1.ArtifactChunk
-	7,  // 64: catboat.agent.v1.AgentControl.RenewCertificate:output_type -> catboat.agent.v1.RenewCertificateResponse
-	45, // 65: catboat.agent.v1.AgentControl.ReportUsage:output_type -> catboat.agent.v1.UsageAck
-	48, // 66: catboat.agent.v1.AgentControl.ReportAudit:output_type -> catboat.agent.v1.AuditAck
-	61, // [61:67] is the sub-list for method output_type
-	55, // [55:61] is the sub-list for method input_type
-	55, // [55:55] is the sub-list for extension type_name
-	55, // [55:55] is the sub-list for extension extendee
-	0,  // [0:55] is the sub-list for field type_name
+	53, // 39: catboat.agent.v1.ManagedUser.expires_at:type_name -> google.protobuf.Timestamp
+	49, // 40: catboat.agent.v1.ManagedUser.inbound_credentials:type_name -> catboat.agent.v1.ManagedUser.InboundCredentialsEntry
+	24, // 41: catboat.agent.v1.UsersSync.inbounds:type_name -> catboat.agent.v1.ManagedInbound
+	33, // 42: catboat.agent.v1.QuotaBudgetUpdate.budgets:type_name -> catboat.agent.v1.QuotaBudget
+	53, // 43: catboat.agent.v1.QuotaBudget.valid_from:type_name -> google.protobuf.Timestamp
+	53, // 44: catboat.agent.v1.QuotaBudget.valid_until:type_name -> google.protobuf.Timestamp
+	50, // 45: catboat.agent.v1.QuotaBudget.charge_factor_milli:type_name -> catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
+	33, // 46: catboat.agent.v1.QuotaBudget.next_period:type_name -> catboat.agent.v1.QuotaBudget
+	3,  // 47: catboat.agent.v1.CredentialChange.action:type_name -> catboat.agent.v1.CredentialChange.Action
+	51, // 48: catboat.agent.v1.CredentialChange.inbound_credentials:type_name -> catboat.agent.v1.CredentialChange.InboundCredentialsEntry
+	37, // 49: catboat.agent.v1.ProbeConfig.nodes:type_name -> catboat.agent.v1.NodeProbe
+	52, // 50: catboat.agent.v1.PolicySnapshot.charge_factor_milli:type_name -> catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
+	43, // 51: catboat.agent.v1.UsageSnapshotBatch.snapshots:type_name -> catboat.agent.v1.UsageSnapshot
+	44, // 52: catboat.agent.v1.UsageSnapshot.source:type_name -> catboat.agent.v1.UsageSource
+	53, // 53: catboat.agent.v1.UsageSnapshot.interval_end:type_name -> google.protobuf.Timestamp
+	53, // 54: catboat.agent.v1.UsageSource.started_at:type_name -> google.protobuf.Timestamp
+	47, // 55: catboat.agent.v1.AgentAuditBatch.events:type_name -> catboat.agent.v1.AgentAuditEvent
+	53, // 56: catboat.agent.v1.AgentAuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	4,  // 57: catboat.agent.v1.Enrollment.Enroll:input_type -> catboat.agent.v1.EnrollRequest
+	9,  // 58: catboat.agent.v1.AgentControl.Connect:input_type -> catboat.agent.v1.AgentEnvelope
+	40, // 59: catboat.agent.v1.AgentControl.FetchArtifact:input_type -> catboat.agent.v1.FetchArtifactRequest
+	6,  // 60: catboat.agent.v1.AgentControl.RenewCertificate:input_type -> catboat.agent.v1.RenewCertificateRequest
+	42, // 61: catboat.agent.v1.AgentControl.ReportUsage:input_type -> catboat.agent.v1.UsageSnapshotBatch
+	46, // 62: catboat.agent.v1.AgentControl.ReportAudit:input_type -> catboat.agent.v1.AgentAuditBatch
+	5,  // 63: catboat.agent.v1.Enrollment.Enroll:output_type -> catboat.agent.v1.EnrollResponse
+	10, // 64: catboat.agent.v1.AgentControl.Connect:output_type -> catboat.agent.v1.ControllerEnvelope
+	41, // 65: catboat.agent.v1.AgentControl.FetchArtifact:output_type -> catboat.agent.v1.ArtifactChunk
+	7,  // 66: catboat.agent.v1.AgentControl.RenewCertificate:output_type -> catboat.agent.v1.RenewCertificateResponse
+	45, // 67: catboat.agent.v1.AgentControl.ReportUsage:output_type -> catboat.agent.v1.UsageAck
+	48, // 68: catboat.agent.v1.AgentControl.ReportAudit:output_type -> catboat.agent.v1.AuditAck
+	63, // [63:69] is the sub-list for method output_type
+	57, // [57:63] is the sub-list for method input_type
+	57, // [57:57] is the sub-list for extension type_name
+	57, // [57:57] is the sub-list for extension extendee
+	0,  // [0:57] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -4266,7 +4299,7 @@ func file_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   47,
+			NumMessages:   49,
 			NumExtensions: 0,
 			NumServices:   2,
 		},
