@@ -58,8 +58,8 @@ type Hooks interface {
 	// AfterRemove runs after a user is deleted, to close its open
 	// connections; the SSM delete does not close them.
 	AfterRemove(ctx context.Context, v View, in ManagedInbound, name string)
-	// BeforeStop runs before a planned stop or restart, to take final
-	// snapshots.
+	// BeforeStop runs before a planned stop or restart of the engine and
+	// before the Agent exits, to take final snapshots.
 	BeforeStop(ctx context.Context, v View)
 	// Started runs once an engine is up and its users are back.
 	Started(v View)
@@ -751,7 +751,9 @@ func (d *Driver) stop() {
 	os.Remove(d.pidFile())
 }
 
-// Shutdown stops the engine when the Agent exits, after final snapshots.
+// Shutdown takes final snapshots when the Agent exits and leaves the engine
+// running: restarting or upgrading the Agent does not disconnect anyone, and
+// the next Agent process adopts the engine (Resume).
 func (d *Driver) Shutdown() {
 	d.ssmMu.Lock()
 	defer d.ssmMu.Unlock()
@@ -760,7 +762,25 @@ func (d *Driver) Shutdown() {
 		d.hooks().BeforeStop(ctx, v)
 		cancel()
 	}
+	d.mu.Lock()
+	d.stopping = true // the engine's exit from now on is not this process's to handle
+	d.mu.Unlock()
+}
+
+// Stop stops the engine after final snapshots, for when the Host stops
+// serving.
+func (d *Driver) Stop() {
+	d.ssmMu.Lock()
+	defer d.ssmMu.Unlock()
+	if v := d.view(); v.Release != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		d.hooks().BeforeStop(ctx, v)
+		cancel()
+	}
 	d.stop()
+	d.mu.Lock()
+	d.running = nil
+	d.mu.Unlock()
 }
 
 func (d *Driver) saveUsers(u map[string]map[string]string) error {

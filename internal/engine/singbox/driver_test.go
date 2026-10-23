@@ -52,7 +52,7 @@ func testDriver(t *testing.T) (*Driver, string) {
 	}
 	sum := sha256.Sum256(raw)
 	os.WriteFile(filepath.Join(dir, "binary.sha256"), []byte(hex.EncodeToString(sum[:])), 0o644)
-	t.Cleanup(d.Shutdown)
+	t.Cleanup(d.Stop)
 	return d, version
 }
 
@@ -211,5 +211,39 @@ func TestDriverRollbackAfterActivate(t *testing.T) {
 	}
 	if err := d.Commit(2); code(err) != "not_running" {
 		t.Fatalf("commit of a rolled back revision: got %v", err)
+	}
+}
+
+// An Agent that exits leaves the engine serving, and the next Agent process
+// adopts it instead of starting another.
+func TestDriverEngineOutlivesAgent(t *testing.T) {
+	d, v := testDriver(t)
+	p1 := freePort(t)
+	cfg1 := config(p1)
+	deploy(t, d, release(1, v, cfg1), cfg1)
+	_, pid, _ := d.Running()
+
+	d.Shutdown()
+	time.Sleep(time.Second)
+	if !listening(p1) {
+		t.Fatal("the engine stopped with the Agent")
+	}
+
+	next := &Driver{StateDir: d.StateDir, Log: d.Log}
+	t.Cleanup(next.Stop)
+	if err := next.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, _ := next.Running(); got != pid {
+		t.Fatalf("the next Agent runs engine %d, want the adopted %d", got, pid)
+	}
+	if runningRevision(next) != 1 || !listening(p1) {
+		t.Fatal("revision 1 is not serving after the adoption")
+	}
+
+	next.Stop()
+	time.Sleep(500 * time.Millisecond)
+	if listening(p1) {
+		t.Fatal("the engine is still serving after Stop")
 	}
 }

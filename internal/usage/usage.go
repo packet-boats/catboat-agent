@@ -492,7 +492,8 @@ func (s *Service) AfterRemove(ctx context.Context, v singbox.View, in singbox.Ma
 	}
 }
 
-// BeforeStop implements singbox.Hooks: final snapshots before a planned stop.
+// BeforeStop implements singbox.Hooks: final snapshots before a planned stop
+// and before the Agent exits.
 func (s *Service) BeforeStop(ctx context.Context, v singbox.View) {
 	if err := s.pollLocked(ctx, v, false, ""); err != nil {
 		s.Log.Warn("final snapshots before stopping the engine failed", "err", err)
