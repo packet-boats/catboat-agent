@@ -43,7 +43,7 @@ var HeartbeatInterval = 15 * time.Second
 
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
-	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips"}
+	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term"}
 
 type Agent struct {
 	StateDir      string
@@ -74,6 +74,8 @@ type Agent struct {
 	work    chan *agentv1.ControllerEnvelope
 	stateMu sync.Mutex
 	dep     *state.Deployment
+	ctlMu   sync.Mutex
+	ctl     *state.Controller
 	usage   *usage.Service
 	audit   *auditlog.Log
 	// reconnect is set when a session ends on purpose, after a renewal.
@@ -94,6 +96,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	if a.dep, err = a.dir.LoadDeployment(); err != nil {
+		return err
+	}
+	if a.ctl, err = a.dir.LoadController(); err != nil {
 		return err
 	}
 	a.audit = &auditlog.Log{Dir: a.StateDir, Log: a.Log}
@@ -251,6 +256,9 @@ func (a *Agent) session(ctx context.Context) error {
 			}
 			return err
 		}
+		if err := a.checkTerm(msg); err != nil {
+			return err
+		}
 		if _, ok := msg.Body.(*agentv1.ControllerEnvelope_HeartbeatAck); ok {
 			a.usage.Contact(ctx)
 			continue
@@ -261,6 +269,37 @@ func (a *Agent) session(ctx context.Context) error {
 			a.Log.Warn("command queue full; dropping command, the control plane will resend", "operation", msg.OperationId)
 		}
 	}
+}
+
+// checkTerm refuses a message from a control plane node that is no longer
+// the leader: its (generation, term) is below the highest pair the Agent
+// has seen. The pair is kept across restarts. Generation comes first because
+// it is raised on purpose after the control plane is restored from a
+// backup, whose term can be lower than the one the Agent saw last. A refused
+// message is not run, and the session ends so that the Agent looks for the
+// leader again.
+func (a *Agent) checkTerm(msg *agentv1.ControllerEnvelope) error {
+	a.ctlMu.Lock()
+	defer a.ctlMu.Unlock()
+	g, t := msg.Generation, msg.ControllerTerm
+	if g < a.ctl.Generation || g == a.ctl.Generation && t < a.ctl.Term {
+		a.Log.Warn("ignoring a command from a control plane node that is no longer the leader",
+			"term", t, "highest_term", a.ctl.Term, "generation", g, "highest_generation", a.ctl.Generation)
+		a.audit.Add("controller.stale_term", "host", a.enr.HostID, "succeeded", "command ignored",
+			map[string]any{"operation_id": msg.OperationId, "term": t, "highest_term": a.ctl.Term,
+				"generation": g, "highest_generation": a.ctl.Generation})
+		return fmt.Errorf("command from term %d after term %d", t, a.ctl.Term)
+	}
+	if g == a.ctl.Generation && t == a.ctl.Term {
+		return nil
+	}
+	next := &state.Controller{Generation: g, Term: t}
+	if err := a.dir.SaveController(next); err != nil {
+		// Without the record a restarted Agent could accept the old leader.
+		return fmt.Errorf("could not save the controller term: %w", err)
+	}
+	a.ctl = next
+	return nil
 }
 
 // report keeps one reporting stream up for the life of a control session.
@@ -298,6 +337,11 @@ func (a *Agent) renew(ctx context.Context, client agentv1.AgentControlClient) er
 
 func (a *Agent) send(env *agentv1.AgentEnvelope) error {
 	env.AgentId = a.enr.AgentID
+	// The highest generation seen, so that a control plane restored from an
+	// older backup can tell it is behind.
+	a.ctlMu.Lock()
+	env.Generation = a.ctl.Generation
+	a.ctlMu.Unlock()
 	if rel, _, _ := a.driver.Running(); rel != nil {
 		env.ObservedRevision = rel.Revision
 	}

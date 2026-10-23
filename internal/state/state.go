@@ -32,6 +32,14 @@ type Deployment struct {
 	Completed map[string][]byte `json:"completed,omitempty"`
 }
 
+// Controller is what the Agent knows about the control plane's leadership.
+type Controller struct {
+	// Generation and Term are the highest pair seen on a ControllerEnvelope,
+	// compared generation first.
+	Generation uint64 `json:"generation"`
+	Term       uint64 `json:"term"`
+}
+
 type Dir struct {
 	Path string
 	mu   sync.Mutex
@@ -71,6 +79,19 @@ func (d *Dir) SaveDeployment(s *Deployment) error {
 		s.Completed = map[string][]byte{}
 	}
 	return writeJSON(filepath.Join(d.Path, "deployment.json"), s, 0o600)
+}
+
+func (d *Dir) LoadController() (*Controller, error) {
+	var c Controller
+	err := readJSON(filepath.Join(d.Path, "controller.json"), &c)
+	if errors.Is(err, os.ErrNotExist) {
+		return &Controller{}, nil
+	}
+	return &c, err
+}
+
+func (d *Dir) SaveController(c *Controller) error {
+	return writeJSON(filepath.Join(d.Path, "controller.json"), c, 0o600)
 }
 
 func readJSON(p string, v any) error {

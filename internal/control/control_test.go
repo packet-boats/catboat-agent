@@ -4,12 +4,15 @@
 package control
 
 import (
+	"log/slog"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
+	"github.com/packet-boats/catboat-agent/internal/auditlog"
+	"github.com/packet-boats/catboat-agent/internal/state"
 )
 
 func TestUnsupportedNamesTheField(t *testing.T) {
@@ -31,5 +34,49 @@ func TestUnsupportedNamesTheField(t *testing.T) {
 	}
 	if got := unsupported(&newer).GetUnsupported().GetFieldNumber(); got != 99 {
 		t.Errorf("a message from a newer protocol: field %d, want 99", got)
+	}
+}
+
+func TestCheckTerm(t *testing.T) {
+	dir := t.TempDir()
+	log := slog.New(slog.DiscardHandler)
+	a := &Agent{Log: log, dir: &state.Dir{Path: dir}, enr: &state.Enrollment{HostID: "h1"},
+		audit: &auditlog.Log{Dir: dir, Log: log}, ctl: &state.Controller{}}
+	env := func(gen, term uint64) *agentv1.ControllerEnvelope {
+		return &agentv1.ControllerEnvelope{OperationId: "op", Generation: gen, ControllerTerm: term}
+	}
+	for _, c := range []struct {
+		gen, term uint64
+		ok        bool
+	}{
+		{0, 0, true},  // a control plane that sends no term
+		{0, 3, true},  // a new leader
+		{0, 3, true},  // the same leader
+		{0, 2, false}, // the leader before it
+		{0, 4, true},
+		{1, 1, true},  // restored from a backup, generation raised
+		{0, 9, false}, // an older generation loses whatever its term
+		{1, 0, false},
+	} {
+		err := a.checkTerm(env(c.gen, c.term))
+		if (err == nil) != c.ok {
+			t.Errorf("generation %d term %d: err %v, want accepted %v", c.gen, c.term, err, c.ok)
+		}
+	}
+	if n := len(a.audit.Pending(10)); n != 3 {
+		t.Errorf("%d controller.stale_term events, want 3", n)
+	}
+
+	// A restarted Agent still refuses the old leader.
+	saved, err := a.dir.LoadController()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Generation != 1 || saved.Term != 1 {
+		t.Fatalf("saved generation %d term %d, want 1 and 1", saved.Generation, saved.Term)
+	}
+	b := &Agent{Log: log, dir: a.dir, enr: a.enr, audit: a.audit, ctl: saved}
+	if b.checkTerm(env(0, 4)) == nil {
+		t.Error("a restarted Agent accepted a command from before the restore")
 	}
 }
