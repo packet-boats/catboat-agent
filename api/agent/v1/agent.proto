@@ -83,6 +83,8 @@ message AgentEnvelope {
     BudgetStatus budgets = 14;
     Unsupported unsupported = 15;            // reply to a body this Agent does not know; the stream stays up
     EngineInstallEvent engine_install = 16;
+    CertificateKeyReady certificate_key = 17;  // answer to GenerateCertificateKey
+    ServedCertificates served_certificates = 18; // the certificates the engine serves now
   }
 }
 
@@ -105,6 +107,8 @@ message ControllerEnvelope {
     CommitDeployment commit = 21;            // the activated revision becomes last-known-good
     UsersSync sync_users = 22;               // full user set of managed inbounds; answered with EnforcementAck
     HeartbeatAck heartbeat_ack = 23;         // the control plane stored a heartbeat
+    GenerateCertificateKey generate_certificate_key = 24; // make a key on the Host: a CSR, or a pinned self-signed certificate
+    InstallCertificate install_certificate = 25; // install a chain; a renewal needs no new revision
   }
 }
 
@@ -372,6 +376,50 @@ message PolicySnapshot {
   // last message received from the control plane.
   uint32 offline_fail_closed_hours = 5;
   uint32 refresh_window_seconds = 6;         // credential refresh window, 900 by default
+}
+
+// Certificates for TLS inbounds and links. In the default host_key mode the
+// private key is made on the Host and never leaves it: the Agent answers
+// GenerateCertificateKey with a CSR, the control plane gets it signed, and
+// InstallCertificate carries only the chain. In the shared mode, for a
+// wildcard or a name served by several Hosts, the control plane makes the
+// key and sends it with the chain. DNS and ACME account credentials are
+// never sent to a Host.
+message GenerateCertificateKey {
+  string certificate_id = 1;
+  string key_type = 2;                       // ecdsa-p256 (default), rsa-2048
+  repeated string dns_names = 3;
+  // true: the Agent makes a self-signed certificate itself, for clients that
+  // pin its public key; no CSR is returned.
+  bool self_signed = 4;
+  bool rotate_key = 5;                       // false: reuse this certificate's existing key
+}
+
+message CertificateKeyReady {
+  string certificate_id = 1;
+  bytes csr_der = 2;                         // empty for self_signed
+  bytes spki_sha256 = 3;                     // SHA-256 of the public key, for pinning
+}
+
+// InstallCertificate writes the chain, and in the shared mode the key, to
+// files only the engine's user can read; the engine reloads them without
+// dropping connections.
+message InstallCertificate {
+  string certificate_id = 1;
+  bytes chain_pem = 2;
+  bytes shared_private_key_pem = 3;          // shared mode only; a secret
+  string serial = 4;
+  google.protobuf.Timestamp not_after = 5;
+}
+
+message ServedCertificates {
+  repeated ServedCertificate items = 1;
+}
+
+message ServedCertificate {
+  string certificate_id = 1;
+  string serial = 2;
+  google.protobuf.Timestamp not_after = 3;
 }
 
 message FetchArtifactRequest {
