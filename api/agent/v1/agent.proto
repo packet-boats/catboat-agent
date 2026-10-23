@@ -92,6 +92,11 @@ message ControllerEnvelope {
   string operation_id = 1;
   uint64 desired_revision = 2;
   uint64 generation = 3;
+  // The term of the control plane node that sent the message; it goes up
+  // each time a node becomes the leader. The Agent keeps the highest term it
+  // has seen and ignores messages with a lower one, so a node that has lost
+  // the leadership cannot send old state.
+  uint64 controller_term = 4;
   oneof body {
     PrepareDeployment prepare = 10;
     ActivateDeployment activate = 11;
@@ -109,6 +114,7 @@ message ControllerEnvelope {
     HeartbeatAck heartbeat_ack = 23;         // the control plane stored a heartbeat
     GenerateCertificateKey generate_certificate_key = 24; // make a key on the Host: a CSR, or a pinned self-signed certificate
     InstallCertificate install_certificate = 25; // install a chain; a renewal needs no new revision
+    ControlPlaneEndpoints endpoints = 26;    // the control plane nodes to try
   }
 }
 
@@ -376,6 +382,14 @@ message PolicySnapshot {
   // last message received from the control plane.
   uint32 offline_fail_closed_hours = 5;
   uint32 refresh_window_seconds = 6;         // credential refresh window, 900 by default
+}
+
+// ControlPlaneEndpoints lists the nodes of a control plane with a standby.
+// The Agent tries them in order; with an empty list it uses only the address
+// it enrolled with. Every node presents a certificate for the same server
+// name from the CA the Agent pinned at enrollment.
+message ControlPlaneEndpoints {
+  repeated string addresses = 1;             // host:port
 }
 
 // Certificates for TLS inbounds and links. In the default host_key mode the
