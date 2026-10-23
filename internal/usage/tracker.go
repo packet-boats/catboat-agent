@@ -36,8 +36,10 @@ type conn struct {
 	src  string // address, or /64 for IPv6
 	seen time.Time
 	// counted is the connection's total that budgets already saw: its
-	// total when it was listed, plus every update since.
+	// total when it was listed, plus every update since. at is when that
+	// was.
 	counted int64
+	at      time.Time
 }
 
 func (t *tracker) run(ctx context.Context) {
@@ -127,7 +129,8 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 			t.mu.Unlock()
 			return
 		}
-		c := &conn{info: *ev.Conn, src: sourceKey(ev.Conn.Source), seen: time.Now(), counted: ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal}
+		now := time.Now()
+		c := &conn{info: *ev.Conn, src: sourceKey(ev.Conn.Source), seen: now, counted: ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal, at: now}
 		t.conns[ev.ID] = c
 		check := t.ingress[c.info.Inbound] && c.info.User != ""
 		t.mu.Unlock()
@@ -135,33 +138,38 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 			t.checkSources(c.info.User)
 		}
 	case 1: // update
+		now := time.Now()
 		t.mu.Lock()
 		c := t.conns[ev.ID]
 		var user, route string
+		var from time.Time
 		if c != nil && t.ingress[c.info.Inbound] {
-			user, route = c.info.User, t.routes[c.info.Inbound]
+			user, route, from = c.info.User, t.routes[c.info.Inbound], c.at
 			c.counted += ev.UpDelta + ev.DownDelta
+			c.at = now
 		}
 		t.mu.Unlock()
 		if user != "" {
-			t.svc.eventBytes(user, route, ev.UpDelta+ev.DownDelta)
+			t.svc.eventBytes(user, route, ev.UpDelta+ev.DownDelta, from, now)
 		}
 	case 2: // closed
 		// A connection that ends between two updates would otherwise reach
 		// the budget only with the next SSM reading, up to 10 s later; the
 		// closing event carries its totals.
+		now := time.Now()
 		t.mu.Lock()
 		c := t.conns[ev.ID]
 		delete(t.conns, ev.ID)
 		var user, route string
 		var rest int64
+		var from time.Time
 		if c != nil && ev.Conn != nil && t.ingress[c.info.Inbound] {
-			user, route = c.info.User, t.routes[c.info.Inbound]
+			user, route, from = c.info.User, t.routes[c.info.Inbound], c.at
 			rest = ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal - c.counted
 		}
 		t.mu.Unlock()
 		if user != "" && rest > 0 {
-			t.svc.eventBytes(user, route, rest)
+			t.svc.eventBytes(user, route, rest, from, now)
 		}
 	}
 }

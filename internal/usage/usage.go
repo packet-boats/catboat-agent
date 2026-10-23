@@ -58,7 +58,8 @@ type Service struct {
 
 	mu       sync.Mutex
 	st       *persisted
-	pending  map[string]int64 // credential -> quota bytes seen in connection events since its last SSM reading
+	pending  map[string]int64     // credential -> quota bytes seen in connection events since its last SSM reading
+	readAt   map[string]time.Time // credential -> when its last SSM reading was taken
 	blocked  map[string]string
 	kickc    chan struct{}
 	queued   chan struct{}
@@ -164,6 +165,7 @@ func (s *Service) Open(engine Engine) error {
 		s.st.Queue[i].Batch = 0 // nothing is in flight after a restart
 	}
 	s.pending = map[string]int64{}
+	s.readAt = map[string]time.Time{}
 	s.blocked = map[string]string{}
 	s.lowAsked = map[string]lowAsk{}
 	s.kickc = make(chan struct{}, 1)
@@ -308,17 +310,19 @@ func (s *Service) pollLocked(ctx context.Context, v singbox.View, boundary bool,
 	type reading struct {
 		in    singbox.ManagedInbound
 		users []singbox.SSMUser
+		at    time.Time
 	}
 	var rs []reading
 	for _, in := range v.Release.ManagedInbounds {
 		if !in.Ingress {
 			continue
 		}
+		at := time.Now()
 		st, err := singbox.SSM{Port: in.SSMPort, Path: in.SSMPath}.Stats(ctx)
 		if err != nil {
 			return err
 		}
-		rs = append(rs, reading{in, st.Users})
+		rs = append(rs, reading{in, st.Users, at})
 	}
 	if v.HasAPI {
 		if t, err := v.API.StartedAt(ctx); err != nil || t != started {
@@ -336,6 +340,7 @@ func (s *Service) pollLocked(ctx context.Context, v singbox.View, boundary bool,
 			}
 			s.recordIngress(r.in, u, started, v.Release.Revision, at, boundary)
 			seen[u.Username] = true
+			s.readAt[u.Username] = r.at
 		}
 	}
 	for cred := range seen {

@@ -201,13 +201,24 @@ func (s *Service) askLow(cred string, used int64, now time.Time) bool {
 }
 
 // eventBytes counts quota bytes from a connection update (per second), so a
-// slice runs out within about a second, not at the next SSM reading.
-func (s *Service) eventBytes(cred, route string, raw int64) {
+// slice runs out within about a second, not at the next SSM reading. The
+// update carries the bytes a connection moved between from and to. When an
+// SSM reading was taken in between, the reading already holds the bytes
+// before it, so only the part after it counts, assuming an even rate over
+// the second. Counting the whole update again could cut a device off up to
+// a second of traffic before its limit.
+func (s *Service) eventBytes(cred, route string, raw int64, from, to time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, ok := s.current(cred, clock.Now())
 	if !ok {
 		return
+	}
+	if read := s.readAt[cred]; !from.IsZero() && from.Before(read) {
+		if !to.After(read) {
+			return
+		}
+		raw = int64(float64(raw) * float64(to.Sub(read)) / float64(to.Sub(from)))
 	}
 	s.pending[cred] += raw * s.factor(route) / 1000
 	used := s.used(cred, b.Period) + s.pending[cred]

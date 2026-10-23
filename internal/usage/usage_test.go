@@ -130,12 +130,12 @@ func TestBudgets(t *testing.T) {
 		t.Fatal("quota.budget.expired not audited")
 	}
 	// The server's base counts: 400 used, 600 left; 600 more blocks.
-	s.eventBytes("dev", "r1", 599)
+	s.eventBytes("dev", "r1", 599, now, now)
 	s.enforce(ctx)
 	if _, ok := s.Effective(ingress, users)["dev"]; !ok {
 		t.Fatal("blocked too early")
 	}
-	s.eventBytes("dev", "r1", 1)
+	s.eventBytes("dev", "r1", 1, now, now)
 	s.enforce(ctx)
 	if _, ok := s.Effective(ingress, users)["dev"]; ok {
 		t.Fatal("not blocked at the ceiling")
@@ -166,7 +166,7 @@ func TestBaseCountsPendingOnce(t *testing.T) {
 	now := time.Now()
 	s.ApplyBudgets(ctx, &agentv1.QuotaBudgetUpdate{IssuedRevision: 1, Budgets: []*agentv1.QuotaBudget{
 		budget("b1", "dev", "2026-10", 1000, 0, now.Add(-time.Hour), now.Add(time.Hour))}})
-	s.eventBytes("dev", "r1", 300)
+	s.eventBytes("dev", "r1", 300, now, now)
 	st := s.Status()
 	if got := st.Budgets[0].UsedBytes; got != 300 {
 		t.Fatalf("reported %d, want 300", got)
@@ -236,6 +236,43 @@ func TestClosedConnectionCounted(t *testing.T) {
 	tr.event(singbox.ConnEvent{Type: 2, ID: "c2", Conn: info("c2", 200, 600)})
 	if got := pending(); got != 1000 {
 		t.Fatalf("after a listed connection closed: %d, want 1000", got)
+	}
+}
+
+// An update whose second began before an SSM reading counts only the part
+// after the reading; the reading already holds the rest.
+func TestUpdateAfterReading(t *testing.T) {
+	s, _ := newService(t)
+	now := time.Now()
+	s.ApplyBudgets(context.Background(), &agentv1.QuotaBudgetUpdate{IssuedRevision: 1, Budgets: []*agentv1.QuotaBudget{
+		budget("b1", "dev", "2026-10", 1<<30, 0, now.Add(-time.Hour), now.Add(time.Hour))}})
+	pending := func() int64 { s.mu.Lock(); defer s.mu.Unlock(); return s.pending["dev"] }
+	s.mu.Lock()
+	s.readAt["dev"] = now.Add(-250 * time.Millisecond)
+	s.mu.Unlock()
+	s.eventBytes("dev", "r1", 4000, now.Add(-time.Second), now)
+	if got := pending(); got != 1000 {
+		t.Fatalf("an update across the reading: %d, want 1000", got)
+	}
+	s.eventBytes("dev", "r1", 4000, now.Add(-2*time.Second), now.Add(-time.Second))
+	if got := pending(); got != 1000 {
+		t.Fatalf("an update before the reading: %d, want 1000", got)
+	}
+	s.eventBytes("dev", "r1", 500, now, now.Add(time.Second))
+	if got := pending(); got != 1500 {
+		t.Fatalf("an update after the reading: %d, want 1500", got)
+	}
+	// Through the tracker: the connection's last update was a second ago.
+	tr := s.trk
+	tr.conns, tr.routes, tr.ingress = map[string]*conn{}, map[string]string{"in-1": "r1"}, map[string]bool{"in-1": true}
+	tr.event(singbox.ConnEvent{Type: 0, ID: "c1", Conn: &singbox.ConnInfo{ID: "c1", Inbound: "in-1", User: "dev", Source: "127.0.0.1:5000"}})
+	tr.conns["c1"].at = time.Now().Add(-time.Second)
+	s.mu.Lock()
+	s.readAt["dev"], s.pending["dev"] = time.Now().Add(-500*time.Millisecond), 0
+	s.mu.Unlock()
+	tr.event(singbox.ConnEvent{Type: 1, ID: "c1", DownDelta: 10000})
+	if got := pending(); got < 4900 || got > 5100 {
+		t.Fatalf("a tracked update across the reading: %d, want about 5000", got)
 	}
 }
 
