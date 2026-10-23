@@ -1,0 +1,19 @@
+# The Catboat Agent. It runs the engine as a unit of its own,
+# chantey@<host>.service, as the chantey user, so restarting or stopping
+# this unit leaves the engine and its connections as they are.
+[Unit]
+Description=Catboat Agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/catboat-agent run
+Restart=always
+RestartSec=2s
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

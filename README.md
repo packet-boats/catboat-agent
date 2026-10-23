@@ -29,6 +29,26 @@ catboat-agent run
 `/var/lib/catboat-agent` (`--state-dir`): the key and certificate, the pinned CA,
 installed engines, and `releases/` with the `current` and `lkg` links.
 
+## Run as a service
+
+```sh
+install -m 755 catboat-agent /usr/local/bin/
+useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin chantey
+catboat-agent enroll ...
+install -m 644 packaging/systemd/catboat-agent.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now catboat-agent
+```
+
+Under systemd the Agent starts the engine as a unit of its own,
+`chantey@<first 8 hex digits of the Host ID>.service`, as the `chantey` user
+with only `CAP_NET_BIND_SERVICE` and a read-only system. The engine outlives
+the Agent: `systemctl restart catboat-agent` keeps every connection, and the new
+Agent process takes over the running engine with its counters. Stopping the
+engine unit stops the Host from serving until the Agent starts it again.
+Without the `chantey` user the engine runs as root in the same sandbox;
+`--engine-systemd no` runs it as a child process instead, which also outlives
+an Agent that exits but not a stop of the Agent's unit.
+
 ## Layout
 
 | Path | What |
@@ -39,6 +59,7 @@ installed engines, and `releases/` with the `current` and `lkg` links.
 | `internal/control` | the control stream and command handling |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
 | `internal/probe` | SOCKS5 and path probes against the echo endpoint |
+| `packaging/systemd` | the Agent's systemd unit |
 
 `CATBOAT_TEST_SINGBOX=/path/to/sing-box go test ./internal/engine/singbox/` runs
 the driver tests against a real engine.
