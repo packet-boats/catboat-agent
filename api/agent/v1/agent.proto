@@ -104,7 +104,15 @@ message ControllerEnvelope {
     EngineInstall install_engine = 20;       // install or upgrade the engine from the signed manifest
     CommitDeployment commit = 21;            // the activated revision becomes last-known-good
     UsersSync sync_users = 22;               // full user set of managed inbounds; answered with EnforcementAck
+    HeartbeatAck heartbeat_ack = 23;         // the control plane stored a heartbeat
   }
+}
+
+// HeartbeatAck tells the Agent the control plane is reachable and its
+// database took the heartbeat: the last such moment is the Agent's last
+// contact for the offline rules of PolicySnapshot (design 12.4).
+message HeartbeatAck {
+  google.protobuf.Timestamp received_at = 1;
 }
 
 message Heartbeat {
@@ -126,6 +134,7 @@ message EngineStatus {
   string config_digest = 6;
   uint64 active_revision = 7;
   int64 started_at_unix_ms = 8;              // API Service GetStartedAt; changes on every reload or restart
+  uint32 open_connections = 9;               // connections the engine has open now, for deployment previews
 }
 
 enum DeploymentPhase {
@@ -349,6 +358,13 @@ message PolicySnapshot {
   uint32 period_anchor_day = 2;              // 1-28
   uint64 charge_policy_rev = 3;
   map<string, uint32> charge_factor_milli = 4; // route instance -> factor; missing means 1000
+  // Offline behaviour (design 12.4). With the control plane out of reach for
+  // longer than offline_fail_closed_hours (0: never, the fail-open default),
+  // the ingress refuses new connections and keeps the existing ones; it
+  // opens again on reconnect. Hours count on the business clock from the
+  // last message received from the control plane.
+  uint32 offline_fail_closed_hours = 5;
+  uint32 refresh_window_seconds = 6;         // credential refresh window, 900 by default
 }
 
 message FetchArtifactRequest {
@@ -421,6 +437,12 @@ message AgentAuditEvent {
   string outcome = 6;                        // succeeded, failed
   string reason = 7;
   string payload_json = 8;                   // no secrets
+  // The Agent's own hash chain over its events (design 8.3): hash is the
+  // hex SHA-256 of the event's canonical JSON followed by prev_hash, and
+  // prev_hash is the hash of the event before it (64 zeros for the first).
+  // The control plane checks the chain on receipt and keeps both.
+  string prev_hash = 9;
+  string hash = 10;
 }
 
 message AuditAck {

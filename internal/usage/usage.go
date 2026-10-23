@@ -56,15 +56,15 @@ type Service struct {
 
 	engine Engine
 
-	mu        sync.Mutex
-	st        *persisted
-	pending   map[string]int64 // credential -> quota bytes seen in connection events since its last SSM reading
-	blocked   map[string]string
-	kickc     chan struct{}
-	queued    chan struct{}
-	lowSentAt map[string]time.Time
-	statusFn  func(*agentv1.BudgetStatus)
-	trk       *tracker
+	mu       sync.Mutex
+	st       *persisted
+	pending  map[string]int64 // credential -> quota bytes seen in connection events since its last SSM reading
+	blocked  map[string]string
+	kickc    chan struct{}
+	queued   chan struct{}
+	lowAsked map[string]lowAsk
+	statusFn func(*agentv1.BudgetStatus)
+	trk      *tracker
 }
 
 type persisted struct {
@@ -80,6 +80,10 @@ type persisted struct {
 	Used map[string]map[string]int64 `json:"used"`
 	// Audited remembers local audit events that must be written only once.
 	Audited map[string]bool `json:"audited"`
+	// LastContact is the business time of the last heartbeat the control
+	// plane acknowledged; FailClosed is whether the offline limit holds.
+	LastContact time.Time `json:"last_contact,omitzero"`
+	FailClosed  bool      `json:"fail_closed,omitempty"`
 }
 
 type source struct {
@@ -116,10 +120,11 @@ type snapshot struct {
 }
 
 type policy struct {
-	Timezone  string            `json:"timezone"`
-	Anchor    uint32            `json:"anchor"`
-	PolicyRev uint64            `json:"policy_rev"`
-	Factors   map[string]uint32 `json:"factors"`
+	Timezone        string            `json:"timezone"`
+	Anchor          uint32            `json:"anchor"`
+	PolicyRev       uint64            `json:"policy_rev"`
+	Factors         map[string]uint32 `json:"factors"`
+	FailClosedHours uint32            `json:"fail_closed_hours,omitempty"` // 0: fail-open
 }
 
 type meta struct {
@@ -160,7 +165,7 @@ func (s *Service) Open(engine Engine) error {
 	}
 	s.pending = map[string]int64{}
 	s.blocked = map[string]string{}
-	s.lowSentAt = map[string]time.Time{}
+	s.lowAsked = map[string]lowAsk{}
 	s.kickc = make(chan struct{}, 1)
 	s.queued = make(chan struct{}, 1)
 	s.trk = &tracker{svc: s}
@@ -417,6 +422,10 @@ func (s *Service) notifyQueued() {
 	}
 }
 
+// OpenConnections is how many connections the engine has open, as the
+// connection events tell.
+func (s *Service) OpenConnections() int { return s.trk.open() }
+
 // --- driver hooks ---
 
 // Effective implements singbox.Hooks.
@@ -460,8 +469,15 @@ func (s *Service) BeforeRemove(ctx context.Context, v singbox.View, in singbox.M
 }
 
 // AfterRemove implements singbox.Hooks: close what the delete left open.
+// Fail-closed keeps existing connections, so they stay.
 func (s *Service) AfterRemove(ctx context.Context, v singbox.View, in singbox.ManagedInbound, name string) {
 	if !in.Ingress || !v.HasAPI {
+		return
+	}
+	s.mu.Lock()
+	keep := s.blocked[name] == offlineReason
+	s.mu.Unlock()
+	if keep {
 		return
 	}
 	n := s.trk.closeUser(ctx, v.API, in.InboundTag, name)
@@ -514,7 +530,8 @@ func (s *Service) SetPolicy(p *agentv1.PolicySnapshot) {
 	if _, err := time.LoadLocation(tz); err != nil || tz == "" {
 		tz = "UTC"
 	}
-	s.st.Policy = policy{Timezone: tz, Anchor: p.PeriodAnchorDay, PolicyRev: p.ChargePolicyRev, Factors: p.ChargeFactorMilli}
+	s.st.Policy = policy{Timezone: tz, Anchor: p.PeriodAnchorDay, PolicyRev: p.ChargePolicyRev, Factors: p.ChargeFactorMilli,
+		FailClosedHours: p.OfflineFailClosedHours}
 	s.save()
 }
 

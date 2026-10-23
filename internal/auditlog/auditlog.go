@@ -4,7 +4,9 @@
 // Package auditlog keeps the actions the Agent takes on its own, such as
 // blocking a device whose budget slice expired while offline, and reports
 // them to the control plane once it can (design 12.4: "恢复后补报"). Every
-// event has a sequence number, so a resend is stored once.
+// event has a sequence number, so a resend is stored once, and the queue is
+// a hash chain (8.3): each event names the hash of the one before, so the
+// control plane notices an event changed or removed on the Host.
 package auditlog
 
 import (
@@ -36,12 +38,29 @@ type Event struct {
 	Outcome      string         `json:"outcome"`
 	Reason       string         `json:"reason,omitempty"`
 	Payload      map[string]any `json:"payload,omitempty"`
+	// PayloadJSON is the payload as hashed and sent. Events queued before
+	// the chain existed have neither it nor a hash.
+	PayloadJSON string `json:"payload_json,omitempty"`
+	PrevHash    string `json:"prev_hash,omitempty"`
+	Hash        string `json:"hash,omitempty"`
 }
 
 type file struct {
 	NextSeq uint64  `json:"next_seq"`
 	Queue   []Event `json:"queue"`
 	Dropped uint64  `json:"dropped,omitempty"`
+	Head    string  `json:"head,omitempty"` // hash of the last event added
+}
+
+func (e *Event) proto() *agentv1.AgentAuditEvent {
+	p := e.PayloadJSON
+	if e.Hash == "" {
+		b, _ := json.Marshal(e.Payload)
+		p = string(b)
+	}
+	return &agentv1.AgentAuditEvent{AgentSeq: e.Seq, OccurredAt: timestamppb.New(e.At), Action: e.Action,
+		ResourceType: e.ResourceType, ResourceId: e.ResourceID, Outcome: e.Outcome, Reason: e.Reason, PayloadJson: p,
+		PrevHash: e.PrevHash, Hash: e.Hash}
 }
 
 type Log struct {
@@ -74,8 +93,15 @@ func (l *Log) Add(action, resourceType, resourceID, outcome, reason string, payl
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.load()
+	pj, _ := json.Marshal(payload)
+	prev := l.f.Head
+	if prev == "" {
+		prev = agentv1.ChainGenesis
+	}
 	ev := Event{Seq: l.f.NextSeq, At: clock.Now().UTC(), Action: action, ResourceType: resourceType,
-		ResourceID: resourceID, Outcome: outcome, Reason: reason, Payload: payload}
+		ResourceID: resourceID, Outcome: outcome, Reason: reason, Payload: payload, PayloadJSON: string(pj), PrevHash: prev}
+	ev.Hash = agentv1.ChainHash(ev.proto())
+	l.f.Head = ev.Hash
 	l.f.NextSeq++
 	l.f.Queue = append(l.f.Queue, ev)
 	if len(l.f.Queue) > maxQueued {
@@ -93,7 +119,8 @@ func (l *Log) Add(action, resourceType, resourceID, outcome, reason string, payl
 	return ev.Seq
 }
 
-func (l *Log) pending(max int) []Event {
+// Pending returns up to max events not yet acknowledged, oldest first.
+func (l *Log) Pending(max int) []Event {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.load()
@@ -127,7 +154,7 @@ func (l *Log) Report(ctx context.Context, client agentv1.AgentControlClient) err
 		return err
 	}
 	for {
-		batch := l.pending(200)
+		batch := l.Pending(200)
 		if len(batch) == 0 {
 			select {
 			case <-ctx.Done():
@@ -139,11 +166,8 @@ func (l *Log) Report(ctx context.Context, client agentv1.AgentControlClient) err
 			}
 		}
 		msg := &agentv1.AgentAuditBatch{}
-		for _, e := range batch {
-			p, _ := json.Marshal(e.Payload)
-			msg.Events = append(msg.Events, &agentv1.AgentAuditEvent{AgentSeq: e.Seq, OccurredAt: timestamppb.New(e.At),
-				Action: e.Action, ResourceType: e.ResourceType, ResourceId: e.ResourceID, Outcome: e.Outcome,
-				Reason: e.Reason, PayloadJson: string(p)})
+		for i := range batch {
+			msg.Events = append(msg.Events, batch[i].proto())
 		}
 		if err := st.Send(msg); err != nil {
 			return err

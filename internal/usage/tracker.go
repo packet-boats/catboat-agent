@@ -35,6 +35,9 @@ type conn struct {
 	info singbox.ConnInfo
 	src  string // address, or /64 for IPv6 (design 4.7)
 	seen time.Time
+	// counted is the connection's total that budgets already saw: its
+	// total when it was listed, plus every update since.
+	counted int64
 }
 
 func (t *tracker) run(ctx context.Context) {
@@ -124,7 +127,7 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 			t.mu.Unlock()
 			return
 		}
-		c := &conn{info: *ev.Conn, src: sourceKey(ev.Conn.Source), seen: time.Now()}
+		c := &conn{info: *ev.Conn, src: sourceKey(ev.Conn.Source), seen: time.Now(), counted: ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal}
 		t.conns[ev.ID] = c
 		check := t.ingress[c.info.Inbound] && c.info.User != ""
 		t.mu.Unlock()
@@ -137,15 +140,29 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 		var user, route string
 		if c != nil && t.ingress[c.info.Inbound] {
 			user, route = c.info.User, t.routes[c.info.Inbound]
+			c.counted += ev.UpDelta + ev.DownDelta
 		}
 		t.mu.Unlock()
 		if user != "" {
 			t.svc.eventBytes(user, route, ev.UpDelta+ev.DownDelta)
 		}
 	case 2: // closed
+		// A connection that ends between two updates would otherwise reach
+		// the budget only with the next SSM reading, up to 10 s later; the
+		// closing event carries its totals.
 		t.mu.Lock()
+		c := t.conns[ev.ID]
 		delete(t.conns, ev.ID)
+		var user, route string
+		var rest int64
+		if c != nil && ev.Conn != nil && t.ingress[c.info.Inbound] {
+			user, route = c.info.User, t.routes[c.info.Inbound]
+			rest = ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal - c.counted
+		}
 		t.mu.Unlock()
+		if user != "" && rest > 0 {
+			t.svc.eventBytes(user, route, rest)
+		}
 	}
 }
 
@@ -273,4 +290,11 @@ func (s *Service) Close(ctx context.Context, creds, ids []string) (int, error) {
 		return nil
 	})
 	return n, err
+}
+
+// open counts the connections the engine has open.
+func (t *tracker) open() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.conns)
 }

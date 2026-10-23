@@ -158,6 +158,87 @@ func TestBudgets(t *testing.T) {
 	}
 }
 
+// A new slice's base can include bytes the Agent reported from connection
+// events before its SSM reading; they must not count twice.
+func TestBaseCountsPendingOnce(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	now := time.Now()
+	s.ApplyBudgets(ctx, &agentv1.QuotaBudgetUpdate{IssuedRevision: 1, Budgets: []*agentv1.QuotaBudget{
+		budget("b1", "dev", "2026-10", 1000, 0, now.Add(-time.Hour), now.Add(time.Hour))}})
+	s.eventBytes("dev", "r1", 300)
+	st := s.Status()
+	if got := st.Budgets[0].UsedBytes; got != 300 {
+		t.Fatalf("reported %d, want 300", got)
+	}
+	// The control plane re-cuts with the reported count as the base.
+	st = s.ApplyBudgets(ctx, &agentv1.QuotaBudgetUpdate{IssuedRevision: 2, Budgets: []*agentv1.QuotaBudget{
+		budget("b2", "dev", "2026-10", 800, 300, now.Add(-time.Hour), now.Add(time.Hour))}})
+	if got := st.Budgets[0].UsedBytes; got != 300 {
+		t.Fatalf("after the new base: %d, want 300", got)
+	}
+	// A base above what the Agent knows still raises its count.
+	st = s.ApplyBudgets(ctx, &agentv1.QuotaBudgetUpdate{IssuedRevision: 3, Budgets: []*agentv1.QuotaBudget{
+		budget("b3", "dev", "2026-10", 900, 500, now.Add(-time.Hour), now.Add(time.Hour))}})
+	if got := st.Budgets[0].UsedBytes; got != 500 {
+		t.Fatalf("after a higher base: %d, want 500", got)
+	}
+}
+
+// A slice that runs low is re-cut before it runs out: the Agent asks again
+// every second while the device keeps using it, not once per 15 seconds, and
+// a device that barely moves does not ask every second.
+func TestLowAskPacing(t *testing.T) {
+	s, _ := newService(t)
+	t0 := time.Now()
+	const MiB = 1 << 20
+	steps := []struct {
+		after time.Duration
+		used  int64
+		want  bool
+	}{
+		{0, 10 * MiB, true},
+		{500 * time.Millisecond, 11 * MiB, false},          // within a second
+		{time.Second, 10*MiB + 512<<10, true},              // a second later, in use
+		{3 * time.Second, 10*MiB + 512<<10 + 1000, false},  // idle
+		{4 * time.Second, 10*MiB + 512<<10 + 64<<10, true}, // 64 KiB more
+		{5 * time.Second, 1 * MiB, true},                   // a new period starts the count again
+	}
+	for i, st := range steps {
+		if got := s.askLow("dev", st.used, t0.Add(st.after)); got != st.want {
+			t.Fatalf("step %d: ask %v, want %v", i, got, st.want)
+		}
+	}
+}
+
+// A connection that closes between two updates counts toward the budget at
+// once, from the totals on its closing event, not with the next SSM reading.
+func TestClosedConnectionCounted(t *testing.T) {
+	s, _ := newService(t)
+	now := time.Now()
+	s.ApplyBudgets(context.Background(), &agentv1.QuotaBudgetUpdate{IssuedRevision: 1, Budgets: []*agentv1.QuotaBudget{
+		budget("b1", "dev", "2026-10", 1<<20, 0, now.Add(-time.Hour), now.Add(time.Hour))}})
+	tr := s.trk
+	tr.conns, tr.routes, tr.ingress = map[string]*conn{}, map[string]string{"in-1": "r1"}, map[string]bool{"in-1": true}
+	info := func(id string, up, down int64) *singbox.ConnInfo {
+		return &singbox.ConnInfo{ID: id, Inbound: "in-1", User: "dev", Source: "127.0.0.1:5000", UplinkTotal: up, DownlinkTotal: down}
+	}
+	pending := func() int64 { s.mu.Lock(); defer s.mu.Unlock(); return s.pending["dev"] }
+	tr.event(singbox.ConnEvent{Type: 0, ID: "c1", Conn: info("c1", 0, 0)})
+	tr.event(singbox.ConnEvent{Type: 1, ID: "c1", UpDelta: 100})
+	tr.event(singbox.ConnEvent{Type: 2, ID: "c1", Conn: info("c1", 100, 600)})
+	if got := pending(); got != 700 {
+		t.Fatalf("after a close: %d, want 700", got)
+	}
+	// A connection listed after a reset already has bytes that were counted
+	// before; only what it moves after the listing counts.
+	tr.event(singbox.ConnEvent{Type: 0, ID: "c2", Conn: info("c2", 200, 300)})
+	tr.event(singbox.ConnEvent{Type: 2, ID: "c2", Conn: info("c2", 200, 600)})
+	if got := pending(); got != 1000 {
+		t.Fatalf("after a listed connection closed: %d, want 1000", got)
+	}
+}
+
 func TestSourceKey(t *testing.T) {
 	for in, want := range map[string]string{
 		"203.0.113.7:5000":         "203.0.113.7",

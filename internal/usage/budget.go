@@ -82,15 +82,27 @@ func (s *Service) ApplyBudgets(ctx context.Context, u *agentv1.QuotaBudgetUpdate
 	s.mu.Lock()
 	set := &budgetSet{IssuedRevision: u.IssuedRevision, Slices: map[string]*slice{}}
 	keep := map[string]map[string]bool{}
+	now := clock.Now()
 	for _, b := range u.Budgets {
 		sl := toSlice(b)
 		set.Slices[sl.Credential] = sl
+		cur := sl
+		if sl.Next != nil && !now.Before(sl.Next.ValidFrom) {
+			cur = sl.Next
+		}
 		for p := sl; p != nil; p = p.Next {
 			if s.st.Used[p.Credential] == nil {
 				s.st.Used[p.Credential] = map[string]int64{}
 			}
-			if s.st.Used[p.Credential][p.Period] < p.Base {
-				s.st.Used[p.Credential][p.Period] = p.Base
+			// The base is the control plane's count, which may already hold
+			// bytes this Agent reported from connection events but has not
+			// calibrated against SSM yet (pending); count those once.
+			pend := int64(0)
+			if p == cur {
+				pend = s.pending[p.Credential]
+			}
+			if s.st.Used[p.Credential][p.Period]+pend < p.Base {
+				s.st.Used[p.Credential][p.Period] = p.Base - pend
 			}
 			if keep[p.Credential] == nil {
 				keep[p.Credential] = map[string]bool{}
@@ -158,7 +170,34 @@ func (s *Service) computeBlocked(now time.Time) map[string]string {
 			}
 		}
 	}
+	if s.offline(now) {
+		for cred := range s.st.Users {
+			if _, ok := out[cred]; !ok {
+				out[cred] = offlineReason
+			}
+		}
+	}
 	return out
+}
+
+// lowAsk is the last rebalance request for a credential.
+type lowAsk struct {
+	at   time.Time
+	used int64
+}
+
+// askLow says whether to ask for a rebalance now for a slice that runs low:
+// at most once a second, which is how often connection events update the
+// count, and only after the device used 64 KiB more. The control plane then
+// re-cuts before an active slice runs out, which would close the device's
+// connections while quota is left at other slices, and a device near its
+// limit that barely moves stays quiet. The caller holds s.mu.
+func (s *Service) askLow(cred string, used int64, now time.Time) bool {
+	if l, ok := s.lowAsked[cred]; ok && used >= l.used && (now.Sub(l.at) < time.Second || used-l.used < 64<<10) {
+		return false
+	}
+	s.lowAsked[cred] = lowAsk{at: now, used: used}
+	return true
 }
 
 // eventBytes counts quota bytes from a connection update (per second), so a
@@ -183,6 +222,10 @@ func (s *Service) enforce(ctx context.Context) {
 	s.mu.Lock()
 	now := clock.Now()
 	nb := s.computeBlocked(now)
+	if s.st.FailClosed != s.offline(now) {
+		s.offlineChanged(now, s.offline(now))
+		s.save()
+	}
 	changed := len(nb) != len(s.blocked)
 	for cred, reason := range nb {
 		if s.blocked[cred] == reason {
@@ -211,9 +254,9 @@ func (s *Service) enforce(ctx context.Context) {
 	if s.st.Budgets != nil {
 		for cred := range s.st.Budgets.Slices {
 			b, _ := s.current(cred, now)
-			rem := b.Ceiling - s.used(cred, b.Period) - s.pending[cred]
-			if _, blocked := nb[cred]; !blocked && rem < max((b.Ceiling-b.Base)/4, lowMark) && now.Sub(s.lowSentAt[cred]) > 15*time.Second {
-				s.lowSentAt[cred] = now
+			used := s.used(cred, b.Period) + s.pending[cred]
+			rem := b.Ceiling - used
+			if _, blocked := nb[cred]; !blocked && rem < max((b.Ceiling-b.Base)/4, lowMark) && s.askLow(cred, used, now) {
 				low = true
 			}
 		}

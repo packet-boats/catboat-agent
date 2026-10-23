@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -67,7 +68,11 @@ type Agent struct {
 	dep     *state.Deployment
 	usage   *usage.Service
 	audit   *auditlog.Log
+	// reconnect is set when a session ends on purpose, after a renewal.
+	reconnect atomic.Bool
 }
+
+var errRenewed = errors.New("certificate renewed")
 
 func (a *Agent) Run(ctx context.Context) error {
 	a.dir = &state.Dir{Path: a.StateDir}
@@ -114,6 +119,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		if errors.Is(err, errRenewed) {
+			// Not a failure: reconnect at once with the new certificate.
+			backoff = time.Second
+			continue
+		}
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
 		}
@@ -148,8 +158,19 @@ func (a *Agent) session(ctx context.Context) error {
 	client := agentv1.NewAgentControlClient(cc)
 
 	if a.ids.NeedsRenewal(time.Now()) {
+		// A certificate that expired while offline renews here too; the
+		// control plane re-authenticates it (design 12.4).
 		if err := a.renew(ctx, client); err != nil {
 			a.Log.Warn("certificate renewal failed", "err", err)
+		} else {
+			// The stream must present the new certificate.
+			cc.Close()
+			if cc, err = a.dial(); err != nil {
+				return err
+			}
+			defer cc.Close()
+			a.conn = cc
+			client = agentv1.NewAgentControlClient(cc)
 		}
 	}
 
@@ -172,12 +193,32 @@ func (a *Agent) session(ctx context.Context) error {
 	go func() {
 		t := time.NewTicker(HeartbeatInterval)
 		defer t.Stop()
+		renewed := false
 		for {
 			select {
 			case <-sctx.Done():
 				return
 			case <-t.C:
 				if err := a.heartbeat(); err != nil {
+					cancel()
+					return
+				}
+				// A session can outlive half the certificate's lifetime.
+				// Streams opened later on this connection would still
+				// present the old certificate, so reconnect with the new one,
+				// once per session.
+				if !renewed && a.ids.NeedsRenewal(time.Now()) {
+					if err := a.renew(sctx, client); err != nil {
+						a.Log.Warn("certificate renewal failed", "err", err)
+						continue
+					}
+					renewed = true
+					if a.ids.NeedsRenewal(time.Now()) {
+						a.Log.Warn("the renewed certificate is already past half its validity; check the clocks")
+						continue
+					}
+					a.Log.Info("certificate renewed; reconnecting with it")
+					a.reconnect.Store(true)
 					cancel()
 					return
 				}
@@ -188,10 +229,17 @@ func (a *Agent) session(ctx context.Context) error {
 	for {
 		msg, err := stream.Recv()
 		if err != nil {
+			if a.reconnect.Swap(false) {
+				return errRenewed
+			}
 			if errors.Is(err, io.EOF) {
 				return errors.New("control plane closed the stream")
 			}
 			return err
+		}
+		if _, ok := msg.Body.(*agentv1.ControllerEnvelope_HeartbeatAck); ok {
+			a.usage.Contact(ctx)
+			continue
 		}
 		select {
 		case a.work <- msg:
@@ -264,6 +312,7 @@ func (a *Agent) heartbeat() error {
 		hb.Engine.ConfigDigest = rel.ConfigDigest
 		hb.Engine.ActiveRevision = rel.Revision
 		hb.Engine.StartedAtUnixMs = startedAt
+		hb.Engine.OpenConnections = uint32(a.usage.OpenConnections())
 	}
 	return a.send(&agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Heartbeat{Heartbeat: hb}})
 }
