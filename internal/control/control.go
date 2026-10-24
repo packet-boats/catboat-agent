@@ -47,7 +47,7 @@ var HeartbeatInterval = 15 * time.Second
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints",
-	"reality_targets"}
+	"reality_targets", "fallback_guards"}
 
 type Agent struct {
 	StateDir      string
@@ -701,6 +701,10 @@ func (a *Agent) prepare(ctx context.Context, p *agentv1.PrepareDeployment) *agen
 			SSMPort: in.SsmPort, Users: inboundUsers(in), RouteInstanceID: in.RouteInstanceId, Ingress: in.Ingress})
 	}
 	a.usage.SetUsers(p.ManagedInbounds)
+	for _, g := range p.FallbackGuards {
+		rel.FallbackGuards = append(rel.FallbackGuards, singbox.FallbackGuard{InboundTag: g.InboundTag,
+			RouteInstanceID: g.RouteInstanceId, MaxConnectionBytes: g.MaxConnectionBytes})
+	}
 	for _, c := range p.PathChecks {
 		rel.PathChecks = append(rel.PathChecks, singbox.PathCheck{
 			RouteInstanceID: c.RouteInstanceId, SocksAddress: c.SocksAddress,

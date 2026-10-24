@@ -29,7 +29,28 @@ type tracker struct {
 	routes  map[string]string // inbound tag -> route instance
 	ingress map[string]bool
 	audited map[string]time.Time // credential|source -> last audit
+	// guards are the loopback inbounds that carry REALITY fallback
+	// connections, by tag; fallback collects their closings per route
+	// until they are audited.
+	guards   map[string]singbox.FallbackGuard
+	fallback map[string]*fallbackClosings
 }
+
+// fallbackClosings are a route's fallback connections closed since its
+// last audit event.
+type fallbackClosings struct {
+	inbound     string
+	limit       uint64
+	connections int
+	bytes       int64
+	last        time.Time // of the last audit event
+	pending     bool      // an audit event is scheduled
+}
+
+// fallbackAuditEvery is the least time between two audit events about one
+// route's fallback connections; closings in between are counted into the
+// next.
+var fallbackAuditEvery = time.Minute
 
 type conn struct {
 	info singbox.ConnInfo
@@ -40,6 +61,7 @@ type conn struct {
 	// was.
 	counted int64
 	at      time.Time
+	closing bool // a fallback connection over its limit, being closed
 }
 
 func (t *tracker) run(ctx context.Context) {
@@ -60,8 +82,12 @@ func (t *tracker) restart(v singbox.View) {
 	t.conns = map[string]*conn{}
 	t.routes = map[string]string{}
 	t.ingress = map[string]bool{}
+	t.guards = map[string]singbox.FallbackGuard{}
 	if t.audited == nil {
 		t.audited = map[string]time.Time{}
+	}
+	if t.fallback == nil {
+		t.fallback = map[string]*fallbackClosings{}
 	}
 	if v.Release == nil || !v.HasAPI {
 		return
@@ -69,6 +95,9 @@ func (t *tracker) restart(v singbox.View) {
 	for _, in := range v.Release.ManagedInbounds {
 		t.routes[in.InboundTag] = in.RouteInstanceID
 		t.ingress[in.InboundTag] = in.Ingress
+	}
+	for _, g := range v.Release.FallbackGuards {
+		t.guards[g.InboundTag] = g
 	}
 	parent := t.parent
 	if parent == nil {
@@ -133,6 +162,7 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 		c := &conn{info: *ev.Conn, src: sourceKey(ev.Conn.Source), seen: now, counted: ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal, at: now}
 		t.conns[ev.ID] = c
 		check := t.ingress[c.info.Inbound] && c.info.User != ""
+		t.guardLocked(ev.ID, c)
 		t.mu.Unlock()
 		if check {
 			t.checkSources(c.info.User)
@@ -147,6 +177,9 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 			user, route, from = c.info.User, t.routes[c.info.Inbound], c.at
 			c.counted += ev.UpDelta + ev.DownDelta
 			c.at = now
+		} else if c != nil {
+			c.counted += ev.UpDelta + ev.DownDelta
+			t.guardLocked(ev.ID, c)
 		}
 		t.mu.Unlock()
 		if user != "" {
@@ -172,6 +205,63 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 			t.svc.eventBytes(user, route, rest, from, now)
 		}
 	}
+}
+
+// guardLocked closes a REALITY fallback connection once it has moved more
+// than its guard allows. The engine reports bytes once a second, so a fast
+// connection can pass the limit by up to a second of its throughput first.
+// t.mu is held.
+func (t *tracker) guardLocked(id string, c *conn) {
+	g, ok := t.guards[c.info.Inbound]
+	if !ok || c.closing || g.MaxConnectionBytes == 0 || c.counted <= int64(g.MaxConnectionBytes) {
+		return
+	}
+	c.closing = true
+	api, bytes := t.api, c.counted
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := api.CloseConnection(ctx, id); err != nil {
+			t.svc.Log.Warn("could not close a REALITY fallback connection over its limit", "connection", id, "err", err)
+			return
+		}
+		t.svc.Log.Info("closed a REALITY fallback connection over its limit", "route_instance", g.RouteInstanceID, "bytes", bytes)
+		t.fallbackClosed(g, bytes)
+	}()
+}
+
+// fallbackClosed audits closed fallback connections, at most once a minute
+// per route, with the count since the last event.
+func (t *tracker) fallbackClosed(g singbox.FallbackGuard, bytes int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f := t.fallback[g.RouteInstanceID]
+	if f == nil {
+		f = &fallbackClosings{}
+		t.fallback[g.RouteInstanceID] = f
+	}
+	f.inbound, f.limit = g.InboundTag, g.MaxConnectionBytes
+	f.connections++
+	f.bytes += bytes
+	if f.pending {
+		return
+	}
+	f.pending = true
+	wait := fallbackAuditEvery - time.Since(f.last)
+	if wait < 0 {
+		wait = 0
+	}
+	time.AfterFunc(wait, func() { t.auditFallback(g.RouteInstanceID) })
+}
+
+func (t *tracker) auditFallback(route string) {
+	t.mu.Lock()
+	f := t.fallback[route]
+	payload := map[string]any{"inbound": f.inbound, "closed_connections": f.connections, "bytes": f.bytes,
+		"max_connection_bytes": f.limit}
+	f.connections, f.bytes, f.pending, f.last = 0, 0, false, time.Now()
+	t.mu.Unlock()
+	t.svc.Audit.Add("reality.fallback.closed", "route_instance", route, "succeeded", "fallback_limit", payload)
 }
 
 // checkSources keeps a device within max_ips_per_device on this Host: the

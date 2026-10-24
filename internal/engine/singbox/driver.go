@@ -93,6 +93,15 @@ type PathCheck struct {
 	ExpectEgressAddress string `json:"expect_egress_address"`
 }
 
+// FallbackGuard is a loopback inbound through which a VLESS + REALITY
+// entry hands connections that fail authentication to its site; the Agent
+// closes any of them that moves more than MaxConnectionBytes.
+type FallbackGuard struct {
+	InboundTag         string `json:"inbound_tag"`
+	RouteInstanceID    string `json:"route_instance_id"`
+	MaxConnectionBytes uint64 `json:"max_connection_bytes"`
+}
+
 // Release is one prepared revision. meta.json holds secrets and is 0600.
 type Release struct {
 	Revision        uint64           `json:"revision"`
@@ -100,6 +109,7 @@ type Release struct {
 	EngineVersion   string           `json:"engine_version"`
 	ManagedInbounds []ManagedInbound `json:"managed_inbounds"`
 	PathChecks      []PathCheck      `json:"path_checks"`
+	FallbackGuards  []FallbackGuard  `json:"fallback_guards,omitempty"`
 }
 
 // StepError carries a stable error code for the control plane.

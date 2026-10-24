@@ -255,6 +255,21 @@ message PrepareDeployment {
   string engine_version = 5;
   repeated ManagedInbound managed_inbounds = 6;
   repeated PathCheck path_checks = 7;        // run by VerifyDeployment
+  repeated FallbackGuard fallback_guards = 8;
+}
+
+// FallbackGuard limits what a connection that fails REALITY authentication
+// can move through a VLESS + REALITY entry. The entry hands such a
+// connection to its site through a direct inbound on loopback,
+// inbound_tag, so the connection shows on the API Service connection
+// stream: the Agent closes it once its bytes in both directions pass
+// max_connection_bytes, and audits that as reality.fallback.closed. Every
+// handshake of a device also passes through it briefly, with a few
+// kilobytes.
+message FallbackGuard {
+  string inbound_tag = 1;
+  string route_instance_id = 2;
+  uint64 max_connection_bytes = 3;
 }
 
 // ManagedInbound lists the users the Agent adds over SSM after every engine
