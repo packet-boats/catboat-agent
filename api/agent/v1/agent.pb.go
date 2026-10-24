@@ -1397,7 +1397,7 @@ func (x *Heartbeat) GetLkgRevision() uint64 {
 
 type EngineStatus struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
-	Engine          string                 `protobuf:"bytes,1,opt,name=engine,proto3" json:"engine,omitempty"` // "singbox"
+	Engine          string                 `protobuf:"bytes,1,opt,name=engine,proto3" json:"engine,omitempty"` // "chantey"
 	Version         string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
 	BinarySha256    string                 `protobuf:"bytes,3,opt,name=binary_sha256,json=binarySha256,proto3" json:"binary_sha256,omitempty"`
 	Running         bool                   `protobuf:"varint,4,opt,name=running,proto3" json:"running,omitempty"`

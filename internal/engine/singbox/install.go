@@ -23,7 +23,10 @@ import (
 )
 
 // EngineName is the engine identifier used in manifests and the protocol.
-const EngineName = "singbox"
+const EngineName = "chantey"
+
+// binaryName is the engine binary's file name in its install directory.
+const binaryName = "chantey"
 
 // InstallError carries a stable code for the control plane.
 type InstallError struct {
@@ -85,7 +88,7 @@ func (d *Driver) Install(ctx context.Context, version string, raw, sig []byte, t
 		return "", &InstallError{"sha256_mismatch", fmt.Sprintf("%s: got %s, manifest pins %s", art.Name, got, art.SHA256)}
 	}
 
-	bin := filepath.Join(tmp, "sing-box")
+	bin := filepath.Join(tmp, binaryName)
 	if err := extract(archive, art.BinaryPath, bin); err != nil {
 		return "", &InstallError{"artifact_unpack_failed", err.Error()}
 	}
@@ -112,7 +115,7 @@ func (d *Driver) engineDir(version string) string {
 }
 
 func (d *Driver) binary(version string) string {
-	return filepath.Join(d.engineDir(version), "sing-box")
+	return filepath.Join(d.engineDir(version), binaryName)
 }
 
 // installedSum returns the recorded binary SHA-256 if this version is installed

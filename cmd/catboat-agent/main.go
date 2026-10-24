@@ -3,7 +3,7 @@
 
 // catboat-agent runs on each managed Host. It enrolls once with a one-time
 // token, then keeps an outbound mTLS stream to the control plane and drives
-// the official sing-box binary.
+// the engine, Chantey.
 package main
 
 import (

@@ -12,8 +12,8 @@ import (
 	"testing"
 )
 
-var raw = []byte(`{"schema":1,"engine":"singbox","issued_at":"2026-10-22T00:00:00Z","releases":[{"version":"1.14.3",
-"artifacts":[{"os":"linux","arch":"amd64","name":"sing-box-1.14.3-linux-amd64.tar.gz","sha256":"e2bd","binary_path":"sing-box-1.14.3-linux-amd64/sing-box"}]}]}`)
+var raw = []byte(`{"schema":1,"engine":"chantey","issued_at":"2026-10-22T00:00:00Z","releases":[{"version":"1.14.4-chantey.1",
+"artifacts":[{"os":"linux","arch":"amd64","name":"chantey-1.14.4-chantey.1-linux-amd64.tar.gz","sha256":"e2bd","binary_path":"chantey-1.14.4-chantey.1-linux-amd64/chantey"}]}]}`)
 
 func TestVerify(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
@@ -24,13 +24,13 @@ func TestVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Find("singbox", "1.14.3", "linux", "amd64"); err != nil {
+	if _, err := m.Find("chantey", "1.14.4-chantey.1", "linux", "amd64"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Find("singbox", "1.14.4", "linux", "amd64"); !errors.Is(err, ErrVersionNotFound) {
+	if _, err := m.Find("chantey", "1.14.4-chantey.2", "linux", "amd64"); !errors.Is(err, ErrVersionNotFound) {
 		t.Fatalf("unknown version: %v", err)
 	}
-	if _, err := m.Find("singbox", "1.14.3", "linux", "arm64"); !errors.Is(err, ErrPlatform) {
+	if _, err := m.Find("chantey", "1.14.4-chantey.1", "linux", "arm64"); !errors.Is(err, ErrPlatform) {
 		t.Fatalf("unknown platform: %v", err)
 	}
 

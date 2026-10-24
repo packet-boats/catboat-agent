@@ -2,10 +2,11 @@
 
 The Catboat Host Agent. It enrolls with a one-time token and a pinned CA
 fingerprint, keeps an outbound mTLS gRPC stream to the control plane, installs
-the official sing-box from a signed manifest, and applies configurations with
-an atomic switch and last-known-good rollback. It adds subscriber users to
-sing-box `managed` inbounds over the local SSM API, and probes external Nodes
-and routes from the Host that dials them.
+the engine, [Chantey](https://github.com/packet-boats/chantey) (sing-box with
+Packet Boats' patches), from a signed manifest, and applies configurations
+with an atomic switch and last-known-good rollback. It adds subscriber users
+to the engine's `managed` inbounds over the local SSM API, and probes external
+Nodes and routes from the Host that dials them.
 
 Licensed under Apache-2.0. Contributions need a DCO sign-off; see the
 `packet-boats/.github` repository for the contribution guide.
@@ -64,8 +65,8 @@ systemd 236 the engine runs as a child process. With SELinux on, the Agent
 gives the engine binary the type of programs, `bin_t`, before each start,
 since systemd does not run a program labelled as state; the engine then runs
 as `unconfined_service_t`, like other services without a policy of their
-own. Other distributions with systemd should work but are not tested. The
-official sing-box build needs glibc.
+own. Other distributions with systemd should work but are not tested. Chantey
+is a static build, so it needs no particular C library.
 
 ## Layout
 

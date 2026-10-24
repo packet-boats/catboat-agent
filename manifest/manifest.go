@@ -22,7 +22,7 @@ const SchemaVersion = 1
 
 type Manifest struct {
 	Schema   int       `json:"schema"`
-	Engine   string    `json:"engine"` // "singbox", or "catboat-agent" for the Agent itself
+	Engine   string    `json:"engine"` // "chantey", or "catboat-agent" for the Agent itself
 	IssuedAt time.Time `json:"issued_at"`
 	Releases []Release `json:"releases"`
 }

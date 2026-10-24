@@ -139,7 +139,7 @@ message Heartbeat {
 }
 
 message EngineStatus {
-  string engine = 1;                         // "singbox"
+  string engine = 1;                         // "chantey"
   string version = 2;
   string binary_sha256 = 3;
   bool running = 4;

@@ -1,9 +1,9 @@
 // Copyright 2026 Packet Boats
 // SPDX-License-Identifier: Apache-2.0
 
-// Package singbox drives the official sing-box binary: install from the signed
-// manifest, check, run, switch releases atomically and roll back to
-// last-known-good.
+// Package singbox drives the engine, Chantey, a sing-box built with Packet
+// Boats' patches: install from the signed manifest, check, run, switch
+// releases atomically and roll back to last-known-good.
 package singbox
 
 import (
@@ -160,7 +160,7 @@ func releaseName(rev uint64, digest string) string {
 	return fmt.Sprintf("%d-%s", rev, digest)
 }
 
-// Prepare writes a read-only release directory and runs "sing-box check" with
+// Prepare writes a read-only release directory and runs "chantey check" with
 // the target engine version. Nothing that is running changes.
 func (d *Driver) Prepare(ctx context.Context, rel Release, config []byte) error {
 	sum := sha256.Sum256(config)
@@ -168,7 +168,7 @@ func (d *Driver) Prepare(ctx context.Context, rel Release, config []byte) error 
 		return &StepError{Code: "config_digest_mismatch", Detail: "config does not match its digest"}
 	}
 	if _, ok := d.installedSum(rel.EngineVersion); !ok {
-		return &StepError{Code: "engine_not_installed", Detail: "sing-box " + rel.EngineVersion + " is not installed"}
+		return &StepError{Code: "engine_not_installed", Detail: "chantey " + rel.EngineVersion + " is not installed"}
 	}
 	dir := filepath.Join(d.releasesDir(), releaseName(rel.Revision, rel.ConfigDigest))
 	if _, err := os.Stat(filepath.Join(dir, "meta.json")); err == nil {
