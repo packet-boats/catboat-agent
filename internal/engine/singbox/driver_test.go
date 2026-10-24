@@ -24,7 +24,8 @@ import (
 )
 
 // These tests run the real engine. Set CATBOAT_TEST_SINGBOX to a sing-box
-// binary from an official release; without it they are skipped.
+// binary from an official release or to a Chantey binary; without it they
+// are skipped.
 
 func testDriver(t *testing.T) (*Driver, string) {
 	t.Helper()
@@ -36,7 +37,7 @@ func testDriver(t *testing.T) (*Driver, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`sing-box version (\S+)`).FindSubmatch(out)
+	m := regexp.MustCompile(`(?:sing-box|chantey) version (\S+)`).FindSubmatch(out)
 	if m == nil {
 		t.Fatalf("unexpected version output: %s", out)
 	}
