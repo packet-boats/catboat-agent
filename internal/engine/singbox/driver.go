@@ -615,6 +615,9 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 		if err := d.letEngineRead(bin); err != nil {
 			return fmt.Errorf("engine user %s: %w", d.User, err)
 		}
+		if err := labelProgram(bin); err != nil {
+			d.Log.Warn("could not give the engine binary SELinux's type for programs; systemd may refuse to start it", "binary", bin, "err", err)
+		}
 		pid, err := d.startUnit(ctx, bin, cfg)
 		if err != nil {
 			return err
