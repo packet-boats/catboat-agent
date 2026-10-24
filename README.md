@@ -27,7 +27,15 @@ catboat-agent enroll --server cp.example.com:8444 --ca-sha256 <fingerprint> --to
 catboat-agent run
 ```
 
-`catboatctl hosts token --name <host>` prints the exact command. State lives in
+`catboatctl hosts token --name <host>` prints a one-line install to paste as
+root on the new Host. It downloads the Agent from the control plane after
+checking the control plane's CA against a SHA-256 that the command carries,
+installs it with the service files below (the systemd unit, or on Alpine the
+OpenRC service and log rotation), enrolls the Host and starts the service.
+It needs `curl` (on Alpine, `apk add curl` first). `catboatctl` also prints
+the exact `enroll` command, for installing the Agent by hand as below.
+
+State lives in
 `/var/lib/catboat-agent` (`--state-dir`): the key and certificate, the pinned CA,
 installed engines, `releases/` with the `current` and `lkg` links, and
 `certificates/` with the keys and certificates of the engine's TLS inbounds.

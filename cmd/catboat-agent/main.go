@@ -223,8 +223,8 @@ func supportNote() string {
 	if id, _ := facts.Distro(); id == "alpine" {
 		return `note: Alpine Linux is supported as best effort. It is not tested for every
 release, and the engine runs without systemd's read-only system and its
-other sandboxing. Install the OpenRC service and the log rotation as the
-README shows.`
+other sandboxing. The Agent runs under OpenRC, with the service and the
+log rotation that the README shows.`
 	}
 	return `warning: this system does not run systemd. The Agent supports systemd
 systems, and Alpine Linux with OpenRC as best effort; this one is not
