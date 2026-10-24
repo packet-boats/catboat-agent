@@ -366,6 +366,7 @@ message CloseConnections {
 
 message ProbeConfig {
   repeated NodeProbe nodes = 1;
+  repeated RealityTargetProbe reality_targets = 2;
 }
 
 // NodeProbe asks the Host that will dial an external Node to probe it.
@@ -376,6 +377,28 @@ message NodeProbe {
   string username = 4;
   string password = 5;
   string echo_url = 6;
+}
+
+// RealityTargetProbe asks an entry Host whether a site is fit for a VLESS +
+// REALITY entry to pose as. The Agent dials the site from the Host, as the
+// entry's handshakes will, and answers with one ProbeResult per property,
+// each with this target_id:
+//   tcp_connect     each address the site's name resolves to accepts TCP;
+//                   value lists the addresses
+//   tls13           the site negotiates TLS 1.3
+//   x25519          it completes a TLS 1.3 handshake that offers X25519 only
+//   h2              it selects HTTP/2 over ALPN
+//   certificate     its certificate chains to a root the Host trusts and
+//                   covers server_name
+//   shared_address  none of unrelated_names gets a valid certificate from
+//                   the site's addresses; on failure, value lists those
+//                   that did
+//   handshake       latency_ms is the fastest of three handshakes
+message RealityTargetProbe {
+  string target_id = 1;
+  string server_name = 2;                    // the TLS server name the entry poses as
+  string address = 3;                        // host:port the entry hands handshakes to
+  repeated string unrelated_names = 4;       // server names of other sites
 }
 
 message EngineSwitch {}

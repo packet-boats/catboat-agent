@@ -46,7 +46,8 @@ var HeartbeatInterval = 15 * time.Second
 
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
-	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints"}
+	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints",
+	"reality_targets"}
 
 type Agent struct {
 	StateDir      string
@@ -83,6 +84,8 @@ type Agent struct {
 	audit   *auditlog.Log
 	// reconnect is set when a session ends on purpose, after a renewal.
 	reconnect atomic.Bool
+	probeMu   sync.Mutex
+	probing   map[string]bool // operation IDs of probe requests running now
 }
 
 var errRenewed = errors.New("certificate renewed")
@@ -443,6 +446,10 @@ func (a *Agent) worker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case msg := <-a.work:
+			if msg.GetProbes() != nil {
+				a.probeAsync(ctx, msg)
+				continue
+			}
 			reply := a.handle(ctx, msg)
 			if reply == nil {
 				continue
@@ -453,6 +460,35 @@ func (a *Agent) worker(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// probeAsync runs a probe request on a goroutine of its own: checking
+// sites and Nodes from the Host can take longer than other commands should
+// wait. A resend of a request that is still running is dropped, since its
+// answer is on the way.
+func (a *Agent) probeAsync(ctx context.Context, msg *agentv1.ControllerEnvelope) {
+	a.probeMu.Lock()
+	if a.probing == nil {
+		a.probing = map[string]bool{}
+	}
+	if a.probing[msg.OperationId] {
+		a.probeMu.Unlock()
+		return
+	}
+	a.probing[msg.OperationId] = true
+	a.probeMu.Unlock()
+	go func() {
+		defer func() {
+			a.probeMu.Lock()
+			delete(a.probing, msg.OperationId)
+			a.probeMu.Unlock()
+		}()
+		reply := a.nodeProbes(ctx, msg.GetProbes())
+		reply.OperationId = msg.OperationId
+		if err := a.send(reply); err != nil {
+			a.Log.Warn("could not send probe results; the control plane will ask again", "operation", msg.OperationId, "err", err)
+		}
+	}()
 }
 
 func bodyKey(msg *agentv1.ControllerEnvelope) string {
@@ -768,7 +804,7 @@ func (a *Agent) credentials(ctx context.Context, c *agentv1.CredentialChange) *a
 }
 
 func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1.AgentEnvelope {
-	var results []*agentv1.ProbeResult
+	results := a.realityProbes(ctx, p.RealityTargets)
 	for _, n := range p.Nodes {
 		if n.Kind != "socks" {
 			results = append(results, &agentv1.ProbeResult{TargetId: n.NodeId, Property: "tcp_connect", Result: agentv1.Result_RESULT_FAILED, ErrorDetail: "probe kind not supported: " + n.Kind, CheckedAt: timestamppb.Now()})
@@ -788,6 +824,41 @@ func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1
 		}
 	}
 	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Probes{Probes: &agentv1.ProbeResults{Results: results}}}
+}
+
+// realityProbes checks the sites of VLESS + REALITY entries, a few at a
+// time, from this Host and its source address, as the engine dials them.
+func (a *Agent) realityProbes(ctx context.Context, targets []*agentv1.RealityTargetProbe) []*agentv1.ProbeResult {
+	out := make([][]*agentv1.ProbeResult, len(targets))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			r := probe.Reality(ctx, probe.RealityTarget{ServerName: t.ServerName, Address: t.Address, UnrelatedNames: t.UnrelatedNames}, a.SourceAddress, nil)
+			now := timestamppb.Now()
+			id := t.TargetId
+			out[i] = []*agentv1.ProbeResult{
+				result(id, "tcp_connect", r.TCPConnect, strings.Join(r.Addresses, ","), now, 0),
+				result(id, "tls13", r.TLS13, "", now, 0),
+				result(id, "x25519", r.X25519, "", now, 0),
+				result(id, "h2", r.H2, "", now, 0),
+				result(id, "certificate", r.Certificate, "", now, 0),
+				result(id, "shared_address", r.SharedAddress, strings.Join(r.SharedNames, ","), now, 0),
+				result(id, "handshake", r.HandshakeError, "", now, r.Handshake.Milliseconds()),
+			}
+			a.Log.Info("checked a REALITY site", "server_name", t.ServerName, "address", t.Address, "fit", r.OK())
+		}()
+	}
+	wg.Wait()
+	var results []*agentv1.ProbeResult
+	for _, rs := range out {
+		results = append(results, rs...)
+	}
+	return results
 }
 
 func result(target, prop string, err error, value string, at *timestamppb.Timestamp, latency int64) *agentv1.ProbeResult {
