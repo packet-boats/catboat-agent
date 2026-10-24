@@ -201,7 +201,9 @@ func (d *Driver) Prepare(ctx context.Context, rel Release, config []byte) error 
 func (d *Driver) check(ctx context.Context, version, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, d.binary(version), "check", "-c", path).CombinedOutput()
+	// From the state directory, as the engine runs: configurations name
+	// certificate files by paths relative to it.
+	out, err := exec.CommandContext(ctx, d.binary(version), "check", "-c", path, "-D", d.StateDir).CombinedOutput()
 	if err != nil {
 		return &StepError{Code: "engine_check_failed", Detail: sanitize(string(out))}
 	}
