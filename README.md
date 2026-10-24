@@ -81,5 +81,6 @@ is a static build, so it needs no particular C library.
 | `packaging/systemd` | the Agent's systemd unit |
 | `test/distros` | the driver tests and install steps on several distributions |
 
-`CATBOAT_TEST_SINGBOX=/path/to/sing-box go test ./internal/engine/singbox/` runs
-the driver tests against a real engine.
+`CATBOAT_TEST_SINGBOX=/path/to/chantey go test ./internal/engine/singbox/` runs
+the driver tests against a real engine: a Chantey binary, or one from an
+official sing-box release.

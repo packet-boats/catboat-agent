@@ -5,7 +5,7 @@
 # Runs the engine driver tests and the install steps of the README on several
 # Linux distributions, each booted with its own systemd in a container.
 #
-#   sudo SINGBOX=/path/to/sing-box test/distros/run.sh [distro ...]
+#   sudo CHANTEY=/path/to/chantey test/distros/run.sh [distro ...]
 #
 # Needs root, docker (to fetch the images) and systemd-nspawn. Distros are
 # named by their image, e.g. debian:12 or almalinux:9; with none given, all
@@ -15,7 +15,7 @@ set -euo pipefail
 
 DISTROS=${DISTROS:-"debian:12 debian:13 ubuntu:22.04 ubuntu:24.04 almalinux:9 almalinux:10 almalinux:8"}
 WORK=${WORK:-/tmp/catboat-distros}
-SINGBOX=${SINGBOX:?set SINGBOX to a sing-box binary}
+CHANTEY=${CHANTEY:?set CHANTEY to a Chantey binary}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 [ $# -gt 0 ] && DISTROS="$*"
 
@@ -23,7 +23,7 @@ mkdir -p "$WORK/bin"
 echo "building the Agent and the driver tests"
 (cd "$ROOT" && CGO_ENABLED=0 go build -o "$WORK/bin/catboat-agent" ./cmd/catboat-agent &&
 	CGO_ENABLED=0 go test -c -o "$WORK/bin/singbox.test" ./internal/engine/singbox)
-cp "$SINGBOX" "$WORK/bin/sing-box"
+cp "$CHANTEY" "$WORK/bin/chantey"
 cp "$ROOT/packaging/systemd/catboat-agent.service" "$WORK/bin/"
 cp "$(dirname "$0")/inside.sh" "$WORK/bin/"
 

@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 env:
-  SINGBOX_VERSION: 1.14.3
-  SINGBOX_SHA256: e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee
+  CHANTEY_VERSION: 1.14.4-chantey.1
+  CHANTEY_SHA256: c533f6ec8e09e2f6e93a45a0d89829fcb81abacd224724cc5a5a73a4ffab2804
 
 jobs:
   distros:
@@ -27,16 +27,16 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: sing-box
+      - name: chantey
         run: |
-          curl -fsSLo "$RUNNER_TEMP/sb.tgz" "https://github.com/SagerNet/sing-box/releases/download/v$SINGBOX_VERSION/sing-box-$SINGBOX_VERSION-linux-amd64.tar.gz"
-          echo "$SINGBOX_SHA256  $RUNNER_TEMP/sb.tgz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/sb.tgz" -C "$RUNNER_TEMP"
+          curl -fsSLo "$RUNNER_TEMP/chantey.tgz" "https://github.com/packet-boats/chantey/releases/download/v$CHANTEY_VERSION/chantey-$CHANTEY_VERSION-linux-amd64.tar.gz"
+          echo "$CHANTEY_SHA256  $RUNNER_TEMP/chantey.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/chantey.tgz" -C "$RUNNER_TEMP"
       - name: systemd-nspawn
         run: sudo apt-get install -y -q systemd-container || { sudo apt-get update -q && sudo apt-get install -y -q systemd-container; }
       - name: distros
         run: |
-          sudo -E env "PATH=$PATH" SINGBOX="$RUNNER_TEMP/sing-box-$SINGBOX_VERSION-linux-amd64/sing-box" \
+          sudo -E env "PATH=$PATH" CHANTEY="$RUNNER_TEMP/chantey-$CHANTEY_VERSION-linux-amd64/chantey" \
             WORK="$RUNNER_TEMP/distros" test/distros/run.sh
       - name: logs
         if: failure()

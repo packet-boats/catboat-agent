@@ -11,7 +11,7 @@ systemctl --version | head -1
 step() { echo "--- $*"; }
 
 step "the engine as a unit, as root"
-CATBOAT_TEST_SINGBOX=/opt/cb/sing-box ./singbox.test -test.count=1 -test.v \
+CATBOAT_TEST_SINGBOX=/opt/cb/chantey ./singbox.test -test.count=1 -test.v \
 	-test.run 'TestDriverEngineUnit|TestDriverEngineOutlivesAgent'
 
 step "enroll creates the engine user"
@@ -22,7 +22,7 @@ if id chantey 2>/dev/null; then echo "chantey exists before enroll"; exit 1; fi
 id chantey
 
 step "the engine as a unit, as chantey"
-CATBOAT_TEST_SINGBOX=/opt/cb/sing-box CATBOAT_TEST_ENGINE_USER=chantey ./singbox.test \
+CATBOAT_TEST_SINGBOX=/opt/cb/chantey CATBOAT_TEST_ENGINE_USER=chantey ./singbox.test \
 	-test.count=1 -test.v -test.run 'TestDriverEngineUnit'
 
 step "the Agent's unit"
