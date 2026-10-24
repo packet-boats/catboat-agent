@@ -49,6 +49,7 @@ message EnrollResponse {
   string tenant_id = 3;
   bytes certificate_der = 4;
   repeated bytes ca_chain_der = 5;
+  string host_name = 6;  // the name the enrollment token was made for
 }
 
 message RenewCertificateRequest {

@@ -85,7 +85,11 @@ func main() {
 			log.Error("enrollment failed", "err", err)
 			os.Exit(1)
 		}
-		fmt.Printf("enrolled: host %s, agent %s\n", e.HostID, e.AgentID)
+		if e.HostName != "" {
+			fmt.Printf("enrolled as %s: host %s, agent %s\n", e.HostName, e.HostID, e.AgentID)
+		} else {
+			fmt.Printf("enrolled: host %s, agent %s\n", e.HostID, e.AgentID)
+		}
 	case "run":
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		dir := fs.String("state-dir", defaultStateDir, "state directory")

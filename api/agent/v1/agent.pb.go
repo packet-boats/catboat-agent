@@ -367,6 +367,7 @@ type EnrollResponse struct {
 	TenantId       string                 `protobuf:"bytes,3,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	CertificateDer []byte                 `protobuf:"bytes,4,opt,name=certificate_der,json=certificateDer,proto3" json:"certificate_der,omitempty"`
 	CaChainDer     [][]byte               `protobuf:"bytes,5,rep,name=ca_chain_der,json=caChainDer,proto3" json:"ca_chain_der,omitempty"`
+	HostName       string                 `protobuf:"bytes,6,opt,name=host_name,json=hostName,proto3" json:"host_name,omitempty"` // the name the enrollment token was made for
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -434,6 +435,13 @@ func (x *EnrollResponse) GetCaChainDer() [][]byte {
 		return x.CaChainDer
 	}
 	return nil
+}
+
+func (x *EnrollResponse) GetHostName() string {
+	if x != nil {
+		return x.HostName
+	}
+	return ""
 }
 
 type RenewCertificateRequest struct {
@@ -4638,14 +4646,15 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\rEnrollRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x17\n" +
 	"\acsr_der\x18\x02 \x01(\fR\x06csrDer\x121\n" +
-	"\x05facts\x18\x03 \x01(\v2\x1b.catboat.agent.v1.HostFactsR\x05facts\"\xac\x01\n" +
+	"\x05facts\x18\x03 \x01(\v2\x1b.catboat.agent.v1.HostFactsR\x05facts\"\xc9\x01\n" +
 	"\x0eEnrollResponse\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x17\n" +
 	"\ahost_id\x18\x02 \x01(\tR\x06hostId\x12\x1b\n" +
 	"\ttenant_id\x18\x03 \x01(\tR\btenantId\x12'\n" +
 	"\x0fcertificate_der\x18\x04 \x01(\fR\x0ecertificateDer\x12 \n" +
 	"\fca_chain_der\x18\x05 \x03(\fR\n" +
-	"caChainDer\"2\n" +
+	"caChainDer\x12\x1b\n" +
+	"\thost_name\x18\x06 \x01(\tR\bhostName\"2\n" +
 	"\x17RenewCertificateRequest\x12\x17\n" +
 	"\acsr_der\x18\x01 \x01(\fR\x06csrDer\"e\n" +
 	"\x18RenewCertificateResponse\x12'\n" +

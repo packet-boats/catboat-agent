@@ -20,6 +20,7 @@ type Enrollment struct {
 	AgentID    string `json:"agent_id"`
 	HostID     string `json:"host_id"`
 	TenantID   string `json:"tenant_id"`
+	HostName   string `json:"-"` // from the enrollment response, for enroll to print; not kept
 }
 
 // Deployment tracks which revision runs and which one is last-known-good.

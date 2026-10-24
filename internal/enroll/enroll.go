@@ -90,6 +90,7 @@ func Run(ctx context.Context, o Options) (*state.Enrollment, error) {
 		AgentID:    resp.AgentId,
 		HostID:     resp.HostId,
 		TenantID:   resp.TenantId,
+		HostName:   resp.HostName,
 	}
 	d := &state.Dir{Path: o.StateDir}
 	return e, d.SaveEnrollment(e)
