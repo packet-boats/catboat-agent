@@ -799,26 +799,86 @@ func (d *Driver) startUnit(ctx context.Context, bin, cfg string) (int, error) {
 	}
 	// A unit left failed by an earlier engine would keep the name taken.
 	exec.CommandContext(ctx, "systemctl", "reset-failed", d.Unit).Run()
-	args := []string{"--unit=" + d.Unit, "--collect", "--quiet",
-		"--description=Catboat engine (" + d.StateDir + ")",
-		"-p", "StandardOutput=append:" + d.engineLog(),
-		"-p", "StandardError=append:" + d.engineLog(),
-		"-p", "TimeoutStopSec=5s",
-		"-p", "LimitNOFILE=1048576"}
-	if d.User != "" {
-		args = append(args, "-p", "User="+d.User)
-	}
-	for _, p := range sandbox {
-		args = append(args, "-p", p)
-	}
-	args = append(args, "--", bin, "run", "-c", cfg, "-D", d.StateDir)
-	if out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput(); err != nil {
+	for {
+		out, err := exec.CommandContext(ctx, "systemd-run", d.unitArgs(bin, cfg)...).CombinedOutput()
+		if err == nil {
+			break
+		}
+		// systemd rejects a transient unit with a setting it does not know,
+		// which older versions do for some sandbox settings: start without
+		// those.
+		if name := unknownSetting(string(out)); name != "" && skipSetting(name) {
+			d.Log.Warn("this systemd does not know a sandbox setting; the engine runs without it", "setting", name)
+			continue
+		}
 		return 0, fmt.Errorf("systemd-run %s: %s", d.Unit, sanitize(string(out)))
 	}
 	if pid := d.unitPID(); pid > 0 {
 		return pid, nil
 	}
 	return 0, fmt.Errorf("engine exited during start; see engine.log and journalctl -u %s", d.Unit)
+}
+
+// unitArgs are the systemd-run arguments for the engine unit, without the
+// settings this systemd does not know.
+func (d *Driver) unitArgs(bin, cfg string) []string {
+	args := []string{"--unit=" + d.Unit, "--collect", "--quiet",
+		"--description=Catboat engine (" + d.StateDir + ")",
+		"-p", "TimeoutStopSec=5s",
+		"-p", "LimitNOFILE=1048576"}
+	if d.User != "" {
+		args = append(args, "-p", "User="+d.User)
+	}
+	settings := append([]string{"StandardOutput=append:" + d.engineLog(), "StandardError=append:" + d.engineLog()}, sandbox...)
+	skipped.Lock()
+	for _, p := range settings {
+		if name, _, _ := strings.Cut(p, "="); !skipped.names[name] {
+			args = append(args, "-p", p)
+		}
+	}
+	skipped.Unlock()
+	return append(args, "--", bin, "run", "-c", cfg, "-D", d.StateDir)
+}
+
+// skipped holds the settings the running systemd rejected; without the
+// output settings, the engine's output goes to the journal.
+var skipped struct {
+	sync.Mutex
+	names map[string]bool
+}
+
+// skipSetting leaves out a sandbox or output setting from now on, and
+// reports whether it is one that may be left out.
+func skipSetting(name string) bool {
+	ok := strings.HasPrefix(name, "Standard")
+	for _, p := range sandbox {
+		ok = ok || strings.HasPrefix(p, name+"=")
+	}
+	skipped.Lock()
+	defer skipped.Unlock()
+	if !ok || skipped.names[name] {
+		return false
+	}
+	if skipped.names == nil {
+		skipped.names = map[string]bool{}
+	}
+	skipped.names[name] = true
+	return true
+}
+
+// unknownSetting returns the setting systemd-run names as unknown, from
+// "Unknown assignment: LockPersonality=yes" (the client) or "Cannot set
+// property LockPersonality, or unknown property." (the manager).
+func unknownSetting(out string) string {
+	if _, rest, ok := strings.Cut(out, "Unknown assignment: "); ok {
+		name, _, _ := strings.Cut(rest, "=")
+		return strings.TrimSpace(name)
+	}
+	if _, rest, ok := strings.Cut(out, "Cannot set property "); ok {
+		name, _, _ := strings.Cut(rest, ",")
+		return strings.TrimSpace(name)
+	}
+	return ""
 }
 
 // sandbox is what the engine unit may do: bind its ports, read its

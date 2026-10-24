@@ -17,6 +17,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -308,5 +309,39 @@ func TestDriverEngineUnit(t *testing.T) {
 	next.Stop()
 	if next.unitPID() != 0 || listening(p1) {
 		t.Fatal("the engine unit still runs after Stop")
+	}
+}
+
+func TestUnknownSetting(t *testing.T) {
+	for in, want := range map[string]string{
+		"Unknown assignment: LockPersonality=yes\n":                      "LockPersonality",
+		"Cannot set property ProtectClock, or unknown property.\n":       "ProtectClock",
+		"Failed to start transient service unit: Unit already exists.\n": "",
+	} {
+		if got := unknownSetting(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+
+	skipped.Lock()
+	saved := skipped.names
+	skipped.names = nil
+	skipped.Unlock()
+	t.Cleanup(func() {
+		skipped.Lock()
+		skipped.names = saved
+		skipped.Unlock()
+	})
+	if skipSetting("User") {
+		t.Error("User may not be left out")
+	}
+	if !skipSetting("LockPersonality") || skipSetting("LockPersonality") {
+		t.Error("LockPersonality is left out once")
+	}
+	d := &Driver{StateDir: t.TempDir(), Unit: "chantey@test.service"}
+	for _, a := range d.unitArgs("/bin/engine", "/c.json") {
+		if strings.HasPrefix(a, "LockPersonality=") {
+			t.Error("a skipped setting is still passed")
+		}
 	}
 }
