@@ -18,11 +18,13 @@ step "the engine as a child process, as root"
 CATBOAT_TEST_SINGBOX=/opt/cb/chantey ./singbox.test -test.count=1 -test.v \
 	-test.run 'TestDriverEngineOutlivesAgent|TestDriverInvalidConfigKeepsRunning|TestDriverActivateFailureRestoresLKG|TestDriverRollbackAfterActivate'
 
-step "enroll creates the engine user with adduser"
+step "enroll says Alpine is best effort and creates the engine user with adduser"
 if id chantey 2>/dev/null; then echo "chantey exists before enroll"; exit 1; fi
 ./catboat-agent enroll --state-dir /var/lib/cb-enroll --server 127.0.0.1:1 --token x \
-	--ca-sha256 0000000000000000000000000000000000000000000000000000000000000000 2>&1 |
-	grep "created the engine's system user"
+	--ca-sha256 0000000000000000000000000000000000000000000000000000000000000000 >/tmp/enroll.out 2>&1 || true
+cat /tmp/enroll.out
+grep -q "Alpine Linux is supported as best effort" /tmp/enroll.out
+grep -q "created the engine's system user" /tmp/enroll.out
 id chantey
 
 step "the engine as a child process, as chantey"
@@ -42,4 +44,11 @@ for _ in $(seq 1 20); do
 done
 grep -m1 "agent stopped" /var/log/catboat-agent.log
 rc-service catboat-agent stop
+
+step "log rotation"
+apk add -q logrotate
+install -m 644 catboat-agent.logrotate /etc/logrotate.d/catboat-agent
+logrotate -f /etc/logrotate.d/catboat-agent
+ls -l /var/log/catboat-agent.log*
+[ -s /var/log/catboat-agent.log.1 ] && [ ! -s /var/log/catboat-agent.log ]
 echo PASS

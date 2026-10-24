@@ -1,0 +1,16 @@
+# Copyright 2026 Packet Boats
+# SPDX-License-Identifier: Apache-2.0
+#
+# Log rotation for the Agent under OpenRC, as on Alpine Linux, where no
+# journal keeps its output. Install as /etc/logrotate.d/catboat-agent. The
+# Agent and the engine keep their logs open, so the files are copied and
+# truncated in place.
+/var/log/catboat-agent.log /var/lib/catboat-agent/engine.log {
+	weekly
+	rotate 4
+	compress
+	delaycompress
+	missingok
+	notifempty
+	copytruncate
+}

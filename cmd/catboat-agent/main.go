@@ -24,6 +24,7 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/control"
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 	"github.com/packet-boats/catboat-agent/internal/enroll"
+	"github.com/packet-boats/catboat-agent/internal/facts"
 	"github.com/packet-boats/catboat-agent/internal/usage"
 	"github.com/packet-boats/catboat-agent/manifest"
 )
@@ -63,6 +64,9 @@ func main() {
 		if *server == "" || *token == "" || *ca == "" {
 			fmt.Fprintln(os.Stderr, "enroll needs --server, --token and --ca-sha256")
 			os.Exit(2)
+		}
+		if note := supportNote(); note != "" {
+			fmt.Fprintln(os.Stderr, note)
 		}
 		// The Agent's own systemd unit keeps /etc read-only, so the engine's
 		// user is created here, where enroll runs as root from a shell.
@@ -204,9 +208,23 @@ func run(name string, args ...string) error {
 }
 
 // systemdBooted reports whether systemd runs the system, as sd_booted does.
-func systemdBooted() bool {
-	fi, err := os.Stat("/run/systemd/system")
-	return err == nil && fi.IsDir()
+func systemdBooted() bool { return facts.InitSystem() == "systemd" }
+
+// supportNote is what enroll says on a system without systemd, which the
+// Agent still runs on: Alpine is best effort, others are not supported.
+func supportNote() string {
+	if systemdBooted() {
+		return ""
+	}
+	if id, _ := facts.Distro(); id == "alpine" {
+		return `note: Alpine Linux is supported as best effort. It is not tested for every
+release, and the engine runs without systemd's read-only system and its
+other sandboxing. Install the OpenRC service and the log rotation as the
+README shows.`
+	}
+	return `warning: this system does not run systemd. The Agent supports systemd
+systems, and Alpine Linux with OpenRC as best effort; this one is not
+supported. The Agent runs the engine as a child process.`
 }
 
 func printUsage() {

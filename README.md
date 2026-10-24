@@ -59,6 +59,8 @@ Agent's unit.
 install -m 755 catboat-agent /usr/local/bin/
 catboat-agent enroll ...
 install -m 755 packaging/openrc/catboat-agent /etc/init.d/
+install -m 644 packaging/openrc/catboat-agent.logrotate /etc/logrotate.d/catboat-agent
+apk add logrotate
 rc-update add catboat-agent default && rc-service catboat-agent start
 ```
 
@@ -70,7 +72,11 @@ read-only system. OpenRC leaves the engine running when it stops the Agent, so
 `rc-service catboat-agent restart` keeps every connection and the next Agent
 process takes the engine over, as under systemd. Keep `rc_cgroup_cleanup` off
 in `/etc/rc.conf`, the default, or stopping the Agent stops the engine too. The
-Agent logs to `/var/log/catboat-agent.log`.
+Agent logs to `/var/log/catboat-agent.log`, and the logrotate file rotates
+it and the engine's log weekly; under systemd, journald keeps the Agent's.
+On a system without systemd, `enroll` says that it is best effort on Alpine
+and not supported elsewhere. The Agent reports the distribution, the init
+system and how it runs the engine with the Host's other facts.
 
 ## Supported systems
 

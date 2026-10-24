@@ -23,6 +23,7 @@ echo "building the Agent and the driver tests"
 	CGO_ENABLED=0 go test -c -o "$WORK/bin/singbox.test" ./internal/engine/singbox)
 cp "$CHANTEY" "$WORK/bin/chantey"
 cp "$ROOT/packaging/openrc/catboat-agent" "$WORK/bin/catboat-agent.openrc"
+cp "$ROOT/packaging/openrc/catboat-agent.logrotate" "$WORK/bin/"
 cp "$(dirname "$0")/alpine-inside.sh" "$WORK/bin/"
 
 ca=/etc/ssl/certs/ca-certificates.crt
