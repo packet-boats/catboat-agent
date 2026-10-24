@@ -126,7 +126,7 @@ func (s SSM) Stats(ctx context.Context) (SSMStats, error) {
 }
 
 // API is a minimal client for the sing-box API Service. It only knows method
-// paths and field numbers and imports no sing-box code (decision 24).
+// paths and field numbers and imports no sing-box code, which is under the GPL.
 type API struct {
 	Port   uint32
 	Secret string
