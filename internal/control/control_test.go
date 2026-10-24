@@ -117,3 +117,21 @@ func TestEndpoints(t *testing.T) {
 		t.Errorf("after an empty list: %v", got)
 	}
 }
+
+func TestInboundUsers(t *testing.T) {
+	in := &agentv1.ManagedInbound{InboundTag: "vless-r1", Users: []*agentv1.ManagedUser{
+		{Name: "a", UserPsk: "cHNr", InboundCredentials: map[string]string{"vless-r1": "uuid-a:xtls-rprx-vision", "hy2-r1": "pw-a"}},
+		{Name: "b", UserPsk: "cHNr"},
+		{Name: "c", UserPsk: "cHNr", InboundCredentials: map[string]string{"vless-r1": ""}},
+	}}
+	got := inboundUsers(in)
+	want := map[string]string{"a": "uuid-a:xtls-rprx-vision", "b": "cHNr", "c": "cHNr"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for name, cred := range want {
+		if got[name] != cred {
+			t.Errorf("user %s: got %q, want %q", name, got[name], cred)
+		}
+	}
+}

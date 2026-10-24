@@ -34,7 +34,7 @@ type ManagedInbound struct {
 	InboundTag      string            `json:"inbound_tag"`
 	SSMPath         string            `json:"ssm_path"`
 	SSMPort         uint32            `json:"ssm_port"`
-	Users           map[string]string `json:"users"` // credential ID -> uPSK
+	Users           map[string]string `json:"users"` // credential ID -> its credential on this inbound, the SSM uPSK
 	RouteInstanceID string            `json:"route_instance_id,omitempty"`
 	Ingress         bool              `json:"ingress,omitempty"`
 }
@@ -468,7 +468,8 @@ func (d *Driver) Resync(ctx context.Context) error {
 	return nil
 }
 
-// syncInbound makes an inbound's SSM users equal to want (name -> uPSK).
+// syncInbound makes an inbound's SSM users equal to want (name -> the
+// credential SSM carries as the uPSK).
 // Users already present with the same key are left alone, because re-adding
 // a user resets its counters. Removal takes a final snapshot, deletes the
 // user, then closes the user's open connections. The caller holds ssmMu.
@@ -524,8 +525,9 @@ func (d *Driver) LKGRevision() uint64 {
 }
 
 // SetUser adds or removes one user on the running release's managed inbounds
-// and remembers it for the next engine start.
-func (d *Driver) SetUser(ctx context.Context, inboundTags []string, name, psk string, remove bool) error {
+// and remembers it for the next engine start. key gives the user's
+// credential on an inbound by its tag; a removal does not call it.
+func (d *Driver) SetUser(ctx context.Context, inboundTags []string, name string, key func(tag string) string, remove bool) error {
 	d.ssmMu.Lock()
 	defer d.ssmMu.Unlock()
 	v := d.view()
@@ -550,7 +552,7 @@ func (d *Driver) SetUser(ctx context.Context, inboundTags []string, name, psk st
 		if remove {
 			delete(users[in.InboundTag], name)
 		} else {
-			users[in.InboundTag][name] = psk
+			users[in.InboundTag][name] = key(in.InboundTag)
 		}
 		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, users[in.InboundTag])); err != nil {
 			return err

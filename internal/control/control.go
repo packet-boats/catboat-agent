@@ -540,11 +540,7 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 		a.usage.SetUsers(b.SyncUsers.Inbounds)
 		want := map[string]map[string]string{}
 		for _, in := range b.SyncUsers.Inbounds {
-			set := map[string]string{}
-			for _, u := range in.Users {
-				set[u.Name] = u.UserPsk
-			}
-			want[in.InboundTag] = set
+			want[in.InboundTag] = inboundUsers(in)
 		}
 		ack := &agentv1.EnforcementAck{Result: agentv1.Result_RESULT_OK}
 		if err := a.driver.SyncUsers(ctx, want); err != nil {
@@ -642,12 +638,8 @@ func (a *Agent) fetch(ctx context.Context, name, sum string, w io.Writer) error 
 func (a *Agent) prepare(ctx context.Context, p *agentv1.PrepareDeployment) *agentv1.AgentEnvelope {
 	rel := singbox.Release{Revision: p.Revision, ConfigDigest: p.ConfigDigest, EngineVersion: p.EngineVersion}
 	for _, in := range p.ManagedInbounds {
-		mi := singbox.ManagedInbound{InboundTag: in.InboundTag, SSMPath: in.SsmPath, SSMPort: in.SsmPort, Users: map[string]string{},
-			RouteInstanceID: in.RouteInstanceId, Ingress: in.Ingress}
-		for _, u := range in.Users {
-			mi.Users[u.Name] = u.UserPsk
-		}
-		rel.ManagedInbounds = append(rel.ManagedInbounds, mi)
+		rel.ManagedInbounds = append(rel.ManagedInbounds, singbox.ManagedInbound{InboundTag: in.InboundTag, SSMPath: in.SsmPath,
+			SSMPort: in.SsmPort, Users: inboundUsers(in), RouteInstanceID: in.RouteInstanceId, Ingress: in.Ingress})
 	}
 	a.usage.SetUsers(p.ManagedInbounds)
 	for _, c := range p.PathChecks {
@@ -659,6 +651,26 @@ func (a *Agent) prepare(ctx context.Context, p *agentv1.PrepareDeployment) *agen
 	}
 	err := a.driver.Prepare(ctx, rel, p.EngineConfig)
 	return a.deploymentEvent(p.Revision, agentv1.DeploymentPhase_DEPLOYMENT_PHASE_PREPARE, err, nil)
+}
+
+// inboundUsers maps the names of an inbound's users to their credentials on
+// it.
+func inboundUsers(in *agentv1.ManagedInbound) map[string]string {
+	users := map[string]string{}
+	for _, u := range in.Users {
+		users[u.Name] = credential(u.InboundCredentials, u.UserPsk, in.InboundTag)
+	}
+	return users
+}
+
+// credential is a user's credential on the inbound tag: the one given for
+// that inbound, which other protocols than Shadowsocks 2022 need, else the
+// Shadowsocks 2022 key psk.
+func credential(perInbound map[string]string, psk, tag string) string {
+	if c := perInbound[tag]; c != "" {
+		return c
+	}
+	return psk
 }
 
 func (a *Agent) verify(ctx context.Context, rev uint64) ([]*agentv1.ProbeResult, error) {
@@ -716,11 +728,12 @@ func (a *Agent) credentials(ctx context.Context, c *agentv1.CredentialChange) *a
 	var err error
 	switch c.Action {
 	case agentv1.CredentialChange_ADD, agentv1.CredentialChange_RESUME:
-		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, c.UserPsk, false)
+		key := func(tag string) string { return credential(c.InboundCredentials, c.UserPsk, tag) }
+		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, key, false)
 	case agentv1.CredentialChange_REVOKE, agentv1.CredentialChange_SUSPEND:
 		// The removal takes a final snapshot, deletes the user and closes
 		// its open connections.
-		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, "", true)
+		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, nil, true)
 	default:
 		err = errors.New("unknown action")
 	}

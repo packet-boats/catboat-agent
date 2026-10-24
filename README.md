@@ -5,8 +5,9 @@ fingerprint, keeps an outbound mTLS gRPC stream to the control plane, installs
 the engine, [Chantey](https://github.com/packet-boats/chantey) (sing-box with
 Packet Boats' patches), from a signed manifest, and applies configurations
 with an atomic switch and last-known-good rollback. It adds subscriber users
-to the engine's `managed` inbounds over the local SSM API, and probes external
-Nodes and routes from the Host that dials them.
+to the engine's `managed` inbounds over the local SSM API, each with the
+credential its inbound's protocol takes, and probes external Nodes and routes
+from the Host that dials them.
 
 Licensed under Apache-2.0. Contributions need a DCO sign-off; see the
 `packet-boats/.github` repository for the contribution guide.
