@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -213,25 +214,37 @@ func (d *Driver) check(ctx context.Context, version, path string) error {
 // checkPorts makes sure every port the new config listens on is either free
 // or held by the running engine (which will release it on switch).
 func (d *Driver) checkPorts(config []byte) error {
-	want := listenPorts(config)
 	d.mu.Lock()
 	var held map[string]bool
 	if d.running != nil {
 		if b, err := os.ReadFile(filepath.Join(d.currentLink(), "config.json")); err == nil {
 			held = map[string]bool{}
 			for _, p := range listenPorts(b) {
-				held[p] = true
+				held["tcp "+p] = true
+			}
+			for _, p := range udpPorts(b) {
+				held["udp "+p] = true
 			}
 		}
 	}
 	d.mu.Unlock()
-	for _, addr := range want {
-		if held[addr] {
+	for _, addr := range listenPorts(config) {
+		if held["tcp "+addr] {
 			continue
 		}
 		l, err := net.Listen("tcp", addr)
 		if err != nil {
 			return &StepError{Code: "port_in_use", Detail: addr}
+		}
+		l.Close()
+	}
+	for _, addr := range udpPorts(config) {
+		if held["udp "+addr] {
+			continue
+		}
+		l, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return &StepError{Code: "port_in_use", Detail: addr + "/udp"}
 		}
 		l.Close()
 	}
@@ -689,7 +702,7 @@ func (d *Driver) waitReady(ctx context.Context, rel *Release, exited chan struct
 	if err != nil {
 		return err
 	}
-	ports := listenPorts(cfg)
+	ports, udp := listenPorts(cfg), udpPorts(cfg)
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		select {
@@ -705,6 +718,11 @@ func (d *Driver) waitReady(ctx context.Context, rel *Release, exited chan struct
 				break
 			}
 			c.Close()
+		}
+		for _, addr := range udp {
+			if ready && !udpBound(addr) {
+				ready = false
+			}
 		}
 		if ready {
 			for _, in := range rel.ManagedInbounds {
@@ -1121,6 +1139,7 @@ func swapLink(link, target string) error {
 
 type sbConfig struct {
 	Inbounds []struct {
+		Type       string `json:"type"`
 		Listen     string `json:"listen"`
 		ListenPort int    `json:"listen_port"`
 	} `json:"inbounds"`
@@ -1132,6 +1151,10 @@ type sbConfig struct {
 	} `json:"services"`
 }
 
+// udpOnly are the inbound types that listen on UDP only, for QUIC.
+var udpOnly = []string{"hysteria", "hysteria2", "tuic"}
+
+// listenPorts are the TCP addresses a configuration listens on.
 func listenPorts(config []byte) []string {
 	var c sbConfig
 	if json.Unmarshal(config, &c) != nil {
@@ -1139,7 +1162,7 @@ func listenPorts(config []byte) []string {
 	}
 	var out []string
 	for _, in := range c.Inbounds {
-		if in.ListenPort > 0 {
+		if in.ListenPort > 0 && !slices.Contains(udpOnly, in.Type) {
 			out = append(out, net.JoinHostPort(orAny(in.Listen), strconv.Itoa(in.ListenPort)))
 		}
 	}
@@ -1149,6 +1172,48 @@ func listenPorts(config []byte) []string {
 		}
 	}
 	return out
+}
+
+// udpPorts are the addresses of the inbounds that listen on UDP only.
+func udpPorts(config []byte) []string {
+	var c sbConfig
+	if json.Unmarshal(config, &c) != nil {
+		return nil
+	}
+	var out []string
+	for _, in := range c.Inbounds {
+		if in.ListenPort > 0 && slices.Contains(udpOnly, in.Type) {
+			out = append(out, net.JoinHostPort(orAny(in.Listen), strconv.Itoa(in.ListenPort)))
+		}
+	}
+	return out
+}
+
+// udpBound reports whether a UDP socket is bound to addr's port, as the
+// kernel lists them. It does not bind the port itself, which could make the
+// engine fail to. Without /proc it cannot tell and says yes.
+func udpBound(addr string) bool {
+	_, port, _ := net.SplitHostPort(addr)
+	p, err := strconv.Atoi(port)
+	if err != nil {
+		return false
+	}
+	want := fmt.Sprintf(":%04X", p)
+	seen := false
+	for _, f := range []string{"/proc/net/udp", "/proc/net/udp6"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		seen = true
+		for _, line := range strings.Split(string(b), "\n")[1:] {
+			// sl local_address rem_address st ...: local_address is IP:PORT in hex.
+			if fields := strings.Fields(line); len(fields) > 1 && strings.HasSuffix(fields[1], want) {
+				return true
+			}
+		}
+	}
+	return !seen
 }
 
 func apiOf(path string) (API, bool) {

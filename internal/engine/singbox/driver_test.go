@@ -17,6 +17,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -438,5 +439,48 @@ func TestWithType(t *testing.T) {
 	}
 	if _, _, err := withType("bin_t", "bin_t"); err == nil {
 		t.Error("a bare type is not a label")
+	}
+}
+
+func TestListenPorts(t *testing.T) {
+	cfg := []byte(`{"inbounds":[
+		{"type":"shadowsocks","listen":"0.0.0.0","listen_port":443},
+		{"type":"hysteria2","listen":"203.0.113.10","listen_port":8443},
+		{"type":"tuic","listen_port":9443},
+		{"type":"socks","listen":"127.0.0.1","listen_port":0}],
+		"services":[{"type":"ssm-api","listen":"127.0.0.1","listen_port":9001}]}`)
+	if got := listenPorts(cfg); !slices.Equal(got, []string{"0.0.0.0:443", "127.0.0.1:9001"}) {
+		t.Errorf("TCP: %v", got)
+	}
+	if got := udpPorts(cfg); !slices.Equal(got, []string{"203.0.113.10:8443", "0.0.0.0:9443"}) {
+		t.Errorf("UDP only: %v", got)
+	}
+}
+
+// A Hysteria2 inbound listens on UDP only, with a certificate the Agent
+// made, named relative to the state directory as the control plane does.
+func TestDriverUDPOnlyInbound(t *testing.T) {
+	d, v := testDriver(t)
+	t.Cleanup(d.Stop)
+	const id = "6f0c1a9e-3b2d-4c5e-8f70-112233445566"
+	if _, err := d.SelfSignedCertificate(id, "", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.LocalAddr().(*net.UDPAddr).Port
+	cfg := []byte(fmt.Sprintf(`{"log":{"level":"warn"},
+"inbounds":[{"type":"hysteria2","tag":"in","listen":"127.0.0.1","listen_port":%d,"users":[{"name":"a","password":"pw"}],
+  "tls":{"enabled":true,"alpn":["h3"],"certificate_path":"certificates/%s/cert.pem","key_path":"certificates/%s/key.pem"}}],
+"route":{"rules":[{"network":["tcp","udp"],"action":"reject"}]}}`, port, id, id))
+	if err := d.Prepare(context.Background(), release(1, v, cfg), cfg); code(err) != "port_in_use" {
+		t.Fatalf("with the UDP port taken: %v, want port_in_use", err)
+	}
+	l.Close()
+	deploy(t, d, release(1, v, cfg), cfg) // waits until the engine is ready
+	if !udpBound(fmt.Sprintf("127.0.0.1:%d", port)) {
+		t.Fatal("the engine is not bound to the UDP port")
 	}
 }
