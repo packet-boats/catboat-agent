@@ -91,7 +91,7 @@ func main() {
 		devUsage := fs.Duration("dev-usage-interval", 0, "development only: how often usage is read and reported (default 10s)")
 		devBeat := fs.Duration("dev-heartbeat-interval", 0, "development only: how often the Agent reports while connected (default 15s)")
 		unit := fs.String("engine-systemd", "auto", "run the engine as a systemd unit of its own: yes, no, or auto (yes when systemd runs the system and the Agent runs as root)")
-		engineUser := fs.String("engine-user", defaultEngineUser, "unprivileged user the engine unit runs as; enroll creates the default user")
+		engineUser := fs.String("engine-user", defaultEngineUser, "unprivileged user the engine runs as; enroll creates the default user")
 		fs.Parse(os.Args[2:])
 		var engineSystemd bool
 		switch *unit {
@@ -109,16 +109,17 @@ func main() {
 			log.Error("--engine-systemd must be yes, no or auto")
 			os.Exit(2)
 		}
-		if _, err := user.Lookup(*engineUser); err != nil {
+		if !engineSystemd && os.Geteuid() != 0 {
+			// Only root can start a child process as another user.
+			*engineUser = ""
+		} else if _, err := user.Lookup(*engineUser); err != nil {
 			explicit := false
 			fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "engine-user" })
 			if explicit {
 				log.Error("no such engine user", "user", *engineUser)
 				os.Exit(2)
 			}
-			if !engineSystemd {
-				*engineUser = ""
-			} else if _, err := ensureUser(*engineUser); err != nil {
+			if _, err := ensureUser(*engineUser); err != nil {
 				log.Warn("the engine runs as root: its system user is missing and could not be created here; run catboat-agent enroll as root, or create it with useradd --system",
 					"user", *engineUser, "err", err)
 				*engineUser = ""

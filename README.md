@@ -49,8 +49,9 @@ engine unit stops the Host from serving until the Agent starts it again.
 does not exist (the Agent's unit keeps `/etc` read-only, so the service
 cannot). If the user is still missing when the Agent starts the engine, it
 runs as root, in the same sandbox, with a warning in the Agent's log.
-`--engine-systemd no` runs the engine as a child process instead, which also
-outlives an Agent that exits but not a stop of the Agent's unit.
+`--engine-systemd no` runs the engine as a child process instead, also as the
+`chantey` user, which outlives an Agent that exits but not a stop of the
+Agent's unit.
 
 ## Supported systems
 

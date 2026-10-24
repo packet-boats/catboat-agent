@@ -252,6 +252,62 @@ func TestDriverEngineOutlivesAgent(t *testing.T) {
 	}
 }
 
+// As a child process with User set, the engine runs as that user with only
+// the capability to bind ports below 1024, outlives the Agent and is
+// adopted. It needs root and CATBOAT_TEST_ENGINE_USER, and is skipped
+// otherwise.
+func TestDriverChildAsUser(t *testing.T) {
+	name := os.Getenv("CATBOAT_TEST_ENGINE_USER")
+	if os.Geteuid() != 0 || name == "" {
+		t.Skip("needs root and CATBOAT_TEST_ENGINE_USER")
+	}
+	u, err := user.Lookup(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, v := testDriver(t)
+	d.User = name
+	os.Chmod(filepath.Dir(d.StateDir), 0o755)
+	port := 0
+	for p := 1023; p >= 900 && port == 0; p-- {
+		if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
+			l.Close()
+			port = p
+		}
+	}
+	if port == 0 {
+		t.Fatal("no free port below 1024")
+	}
+	cfg := config(port)
+	deploy(t, d, release(1, v, cfg), cfg)
+	_, pid, _ := d.Running()
+	status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if !regexp.MustCompile(`(?m)^Uid:\t` + u.Uid + `\t`).Match(status) {
+		t.Fatalf("the engine does not run as %s (uid %s):\n%s", name, u.Uid, status)
+	}
+	if !regexp.MustCompile(`(?m)^CapEff:\t0000000000000400$`).Match(status) {
+		t.Fatalf("the engine has other capabilities than CAP_NET_BIND_SERVICE:\n%s", status)
+	}
+	if !listening(port) {
+		t.Fatalf("the engine does not serve on port %d", port)
+	}
+
+	d.Shutdown()
+	next := &Driver{StateDir: d.StateDir, Log: d.Log, User: name}
+	t.Cleanup(next.Stop)
+	if err := next.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, _ := next.Running(); got != pid || !listening(port) {
+		t.Fatalf("the next Agent runs engine %d, want the adopted %d", got, pid)
+	}
+	next.Stop()
+	time.Sleep(500 * time.Millisecond)
+	if listening(port) {
+		t.Fatal("the engine is still serving after Stop")
+	}
+}
+
 // With a unit, the engine runs under systemd: it outlives the Agent, is
 // adopted from the unit, comes back after it is killed, and stops with Stop.
 // It needs systemd and root, and is skipped otherwise. With

@@ -120,10 +120,10 @@ type Driver struct {
 	// unit leaves it running. Empty runs the engine as a child process in a
 	// process group of its own.
 	Unit string
-	// User, with Unit, is the unprivileged user the engine runs as. The
-	// Agent lets it through the state directory to the configuration it
-	// runs and the engine binary, and to nothing else there. Empty runs the
-	// engine as root, in the same sandbox.
+	// User is the unprivileged user the engine runs as, as a unit or as a
+	// child process. The Agent lets it through the state directory to the
+	// configuration it runs and the engine binary, and to nothing else
+	// there. Empty runs the engine as root (as a unit, in the same sandbox).
 	User string
 
 	// ssmMu is held while users are added or removed and while counters are
@@ -628,13 +628,20 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 		d.mu.Unlock()
 		go d.watch(pid, exited)
 	} else {
+		if err := d.letEngineRead(bin); err != nil {
+			return fmt.Errorf("engine user %s: %w", d.User, err)
+		}
+		attr, err := childAttr(d.User)
+		if err != nil {
+			return fmt.Errorf("engine user %s: %w", d.User, err)
+		}
 		cmd := exec.Command(bin, "run", "-c", cfg, "-D", d.StateDir)
 		logf, err := os.OpenFile(d.engineLog(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			return err
 		}
 		cmd.Stdout, cmd.Stderr = logf, logf
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.SysProcAttr = attr
 		if err := cmd.Start(); err != nil {
 			logf.Close()
 			return err
