@@ -3603,15 +3603,24 @@ func (x *ControlPlaneEndpoints) GetAddresses() []string {
 // wildcard or a name served by several Hosts, the control plane makes the
 // key and sends it with the chain. DNS and ACME account credentials are
 // never sent to a Host.
+//
+// The Agent keeps a certificate's files under its state directory, which is
+// the engine's working directory, so engine configurations name them by the
+// relative paths certificates/<certificate_id>/key.pem and cert.pem. Only
+// the Agent and the engine's user can read them.
 type GenerateCertificateKey struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	CertificateId string                 `protobuf:"bytes,1,opt,name=certificate_id,json=certificateId,proto3" json:"certificate_id,omitempty"`
-	KeyType       string                 `protobuf:"bytes,2,opt,name=key_type,json=keyType,proto3" json:"key_type,omitempty"` // ecdsa-p256 (default), rsa-2048
+	CertificateId string                 `protobuf:"bytes,1,opt,name=certificate_id,json=certificateId,proto3" json:"certificate_id,omitempty"` // a UUID
+	KeyType       string                 `protobuf:"bytes,2,opt,name=key_type,json=keyType,proto3" json:"key_type,omitempty"`                   // ecdsa-p256 (default), rsa-2048
 	DnsNames      []string               `protobuf:"bytes,3,rep,name=dns_names,json=dnsNames,proto3" json:"dns_names,omitempty"`
 	// true: the Agent makes a self-signed certificate itself, for clients that
-	// pin its public key; no CSR is returned.
-	SelfSigned    bool `protobuf:"varint,4,opt,name=self_signed,json=selfSigned,proto3" json:"self_signed,omitempty"`
-	RotateKey     bool `protobuf:"varint,5,opt,name=rotate_key,json=rotateKey,proto3" json:"rotate_key,omitempty"` // false: reuse this certificate's existing key
+	// pin its public key; no CSR is returned. The certificate does not expire
+	// for years, since clients that pin a key or a certificate do not check
+	// its validity.
+	SelfSigned bool `protobuf:"varint,4,opt,name=self_signed,json=selfSigned,proto3" json:"self_signed,omitempty"`
+	// false: reuse this certificate's existing key, and for self_signed its
+	// existing certificate too, so that clients that pin either keep working.
+	RotateKey     bool `protobuf:"varint,5,opt,name=rotate_key,json=rotateKey,proto3" json:"rotate_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3682,12 +3691,15 @@ func (x *GenerateCertificateKey) GetRotateKey() bool {
 }
 
 type CertificateKeyReady struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	CertificateId string                 `protobuf:"bytes,1,opt,name=certificate_id,json=certificateId,proto3" json:"certificate_id,omitempty"`
-	CsrDer        []byte                 `protobuf:"bytes,2,opt,name=csr_der,json=csrDer,proto3" json:"csr_der,omitempty"`             // empty for self_signed
-	SpkiSha256    []byte                 `protobuf:"bytes,3,opt,name=spki_sha256,json=spkiSha256,proto3" json:"spki_sha256,omitempty"` // SHA-256 of the public key, for pinning
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	CertificateId  string                 `protobuf:"bytes,1,opt,name=certificate_id,json=certificateId,proto3" json:"certificate_id,omitempty"`
+	CsrDer         []byte                 `protobuf:"bytes,2,opt,name=csr_der,json=csrDer,proto3" json:"csr_der,omitempty"`                         // empty for self_signed
+	SpkiSha256     []byte                 `protobuf:"bytes,3,opt,name=spki_sha256,json=spkiSha256,proto3" json:"spki_sha256,omitempty"`             // SHA-256 of the public key, for pinning
+	CertificateDer []byte                 `protobuf:"bytes,4,opt,name=certificate_der,json=certificateDer,proto3" json:"certificate_der,omitempty"` // self_signed only: the certificate, for clients that pin it
+	Result         Result                 `protobuf:"varint,5,opt,name=result,proto3,enum=catboat.agent.v1.Result" json:"result,omitempty"`
+	ErrorDetail    string                 `protobuf:"bytes,6,opt,name=error_detail,json=errorDetail,proto3" json:"error_detail,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CertificateKeyReady) Reset() {
@@ -3739,6 +3751,27 @@ func (x *CertificateKeyReady) GetSpkiSha256() []byte {
 		return x.SpkiSha256
 	}
 	return nil
+}
+
+func (x *CertificateKeyReady) GetCertificateDer() []byte {
+	if x != nil {
+		return x.CertificateDer
+	}
+	return nil
+}
+
+func (x *CertificateKeyReady) GetResult() Result {
+	if x != nil {
+		return x.Result
+	}
+	return Result_RESULT_UNSPECIFIED
+}
+
+func (x *CertificateKeyReady) GetErrorDetail() string {
+	if x != nil {
+		return x.ErrorDetail
+	}
+	return ""
 }
 
 // InstallCertificate writes the chain, and in the shared mode the key, to
@@ -4904,12 +4937,15 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\vself_signed\x18\x04 \x01(\bR\n" +
 	"selfSigned\x12\x1d\n" +
 	"\n" +
-	"rotate_key\x18\x05 \x01(\bR\trotateKey\"v\n" +
+	"rotate_key\x18\x05 \x01(\bR\trotateKey\"\xf4\x01\n" +
 	"\x13CertificateKeyReady\x12%\n" +
 	"\x0ecertificate_id\x18\x01 \x01(\tR\rcertificateId\x12\x17\n" +
 	"\acsr_der\x18\x02 \x01(\fR\x06csrDer\x12\x1f\n" +
 	"\vspki_sha256\x18\x03 \x01(\fR\n" +
-	"spkiSha256\"\xde\x01\n" +
+	"spkiSha256\x12'\n" +
+	"\x0fcertificate_der\x18\x04 \x01(\fR\x0ecertificateDer\x120\n" +
+	"\x06result\x18\x05 \x01(\x0e2\x18.catboat.agent.v1.ResultR\x06result\x12!\n" +
+	"\ferror_detail\x18\x06 \x01(\tR\verrorDetail\"\xde\x01\n" +
 	"\x12InstallCertificate\x12%\n" +
 	"\x0ecertificate_id\x18\x01 \x01(\tR\rcertificateId\x12\x1b\n" +
 	"\tchain_pem\x18\x02 \x01(\fR\bchainPem\x123\n" +
@@ -5146,32 +5182,33 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	38, // 57: catboat.agent.v1.ProbeConfig.nodes:type_name -> catboat.agent.v1.NodeProbe
 	62, // 58: catboat.agent.v1.PolicySnapshot.charge_factor_milli:type_name -> catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
 	4,  // 59: catboat.agent.v1.AgentUpgradeEvent.stage:type_name -> catboat.agent.v1.AgentUpgradeEvent.Stage
-	63, // 60: catboat.agent.v1.InstallCertificate.not_after:type_name -> google.protobuf.Timestamp
-	49, // 61: catboat.agent.v1.ServedCertificates.items:type_name -> catboat.agent.v1.ServedCertificate
-	63, // 62: catboat.agent.v1.ServedCertificate.not_after:type_name -> google.protobuf.Timestamp
-	53, // 63: catboat.agent.v1.UsageSnapshotBatch.snapshots:type_name -> catboat.agent.v1.UsageSnapshot
-	54, // 64: catboat.agent.v1.UsageSnapshot.source:type_name -> catboat.agent.v1.UsageSource
-	63, // 65: catboat.agent.v1.UsageSnapshot.interval_end:type_name -> google.protobuf.Timestamp
-	63, // 66: catboat.agent.v1.UsageSource.started_at:type_name -> google.protobuf.Timestamp
-	57, // 67: catboat.agent.v1.AgentAuditBatch.events:type_name -> catboat.agent.v1.AgentAuditEvent
-	63, // 68: catboat.agent.v1.AgentAuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	5,  // 69: catboat.agent.v1.Enrollment.Enroll:input_type -> catboat.agent.v1.EnrollRequest
-	10, // 70: catboat.agent.v1.AgentControl.Connect:input_type -> catboat.agent.v1.AgentEnvelope
-	50, // 71: catboat.agent.v1.AgentControl.FetchArtifact:input_type -> catboat.agent.v1.FetchArtifactRequest
-	7,  // 72: catboat.agent.v1.AgentControl.RenewCertificate:input_type -> catboat.agent.v1.RenewCertificateRequest
-	52, // 73: catboat.agent.v1.AgentControl.ReportUsage:input_type -> catboat.agent.v1.UsageSnapshotBatch
-	56, // 74: catboat.agent.v1.AgentControl.ReportAudit:input_type -> catboat.agent.v1.AgentAuditBatch
-	6,  // 75: catboat.agent.v1.Enrollment.Enroll:output_type -> catboat.agent.v1.EnrollResponse
-	11, // 76: catboat.agent.v1.AgentControl.Connect:output_type -> catboat.agent.v1.ControllerEnvelope
-	51, // 77: catboat.agent.v1.AgentControl.FetchArtifact:output_type -> catboat.agent.v1.ArtifactChunk
-	8,  // 78: catboat.agent.v1.AgentControl.RenewCertificate:output_type -> catboat.agent.v1.RenewCertificateResponse
-	55, // 79: catboat.agent.v1.AgentControl.ReportUsage:output_type -> catboat.agent.v1.UsageAck
-	58, // 80: catboat.agent.v1.AgentControl.ReportAudit:output_type -> catboat.agent.v1.AuditAck
-	75, // [75:81] is the sub-list for method output_type
-	69, // [69:75] is the sub-list for method input_type
-	69, // [69:69] is the sub-list for extension type_name
-	69, // [69:69] is the sub-list for extension extendee
-	0,  // [0:69] is the sub-list for field type_name
+	2,  // 60: catboat.agent.v1.CertificateKeyReady.result:type_name -> catboat.agent.v1.Result
+	63, // 61: catboat.agent.v1.InstallCertificate.not_after:type_name -> google.protobuf.Timestamp
+	49, // 62: catboat.agent.v1.ServedCertificates.items:type_name -> catboat.agent.v1.ServedCertificate
+	63, // 63: catboat.agent.v1.ServedCertificate.not_after:type_name -> google.protobuf.Timestamp
+	53, // 64: catboat.agent.v1.UsageSnapshotBatch.snapshots:type_name -> catboat.agent.v1.UsageSnapshot
+	54, // 65: catboat.agent.v1.UsageSnapshot.source:type_name -> catboat.agent.v1.UsageSource
+	63, // 66: catboat.agent.v1.UsageSnapshot.interval_end:type_name -> google.protobuf.Timestamp
+	63, // 67: catboat.agent.v1.UsageSource.started_at:type_name -> google.protobuf.Timestamp
+	57, // 68: catboat.agent.v1.AgentAuditBatch.events:type_name -> catboat.agent.v1.AgentAuditEvent
+	63, // 69: catboat.agent.v1.AgentAuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	5,  // 70: catboat.agent.v1.Enrollment.Enroll:input_type -> catboat.agent.v1.EnrollRequest
+	10, // 71: catboat.agent.v1.AgentControl.Connect:input_type -> catboat.agent.v1.AgentEnvelope
+	50, // 72: catboat.agent.v1.AgentControl.FetchArtifact:input_type -> catboat.agent.v1.FetchArtifactRequest
+	7,  // 73: catboat.agent.v1.AgentControl.RenewCertificate:input_type -> catboat.agent.v1.RenewCertificateRequest
+	52, // 74: catboat.agent.v1.AgentControl.ReportUsage:input_type -> catboat.agent.v1.UsageSnapshotBatch
+	56, // 75: catboat.agent.v1.AgentControl.ReportAudit:input_type -> catboat.agent.v1.AgentAuditBatch
+	6,  // 76: catboat.agent.v1.Enrollment.Enroll:output_type -> catboat.agent.v1.EnrollResponse
+	11, // 77: catboat.agent.v1.AgentControl.Connect:output_type -> catboat.agent.v1.ControllerEnvelope
+	51, // 78: catboat.agent.v1.AgentControl.FetchArtifact:output_type -> catboat.agent.v1.ArtifactChunk
+	8,  // 79: catboat.agent.v1.AgentControl.RenewCertificate:output_type -> catboat.agent.v1.RenewCertificateResponse
+	55, // 80: catboat.agent.v1.AgentControl.ReportUsage:output_type -> catboat.agent.v1.UsageAck
+	58, // 81: catboat.agent.v1.AgentControl.ReportAudit:output_type -> catboat.agent.v1.AuditAck
+	76, // [76:82] is the sub-list for method output_type
+	70, // [70:76] is the sub-list for method input_type
+	70, // [70:70] is the sub-list for extension type_name
+	70, // [70:70] is the sub-list for extension extendee
+	0,  // [0:70] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }

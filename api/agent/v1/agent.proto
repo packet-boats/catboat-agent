@@ -450,20 +450,32 @@ message ControlPlaneEndpoints {
 // wildcard or a name served by several Hosts, the control plane makes the
 // key and sends it with the chain. DNS and ACME account credentials are
 // never sent to a Host.
+//
+// The Agent keeps a certificate's files under its state directory, which is
+// the engine's working directory, so engine configurations name them by the
+// relative paths certificates/<certificate_id>/key.pem and cert.pem. Only
+// the Agent and the engine's user can read them.
 message GenerateCertificateKey {
-  string certificate_id = 1;
+  string certificate_id = 1;                 // a UUID
   string key_type = 2;                       // ecdsa-p256 (default), rsa-2048
   repeated string dns_names = 3;
   // true: the Agent makes a self-signed certificate itself, for clients that
-  // pin its public key; no CSR is returned.
+  // pin its public key; no CSR is returned. The certificate does not expire
+  // for years, since clients that pin a key or a certificate do not check
+  // its validity.
   bool self_signed = 4;
-  bool rotate_key = 5;                       // false: reuse this certificate's existing key
+  // false: reuse this certificate's existing key, and for self_signed its
+  // existing certificate too, so that clients that pin either keep working.
+  bool rotate_key = 5;
 }
 
 message CertificateKeyReady {
   string certificate_id = 1;
   bytes csr_der = 2;                         // empty for self_signed
   bytes spki_sha256 = 3;                     // SHA-256 of the public key, for pinning
+  bytes certificate_der = 4;                 // self_signed only: the certificate, for clients that pin it
+  Result result = 5;
+  string error_detail = 6;
 }
 
 // InstallCertificate writes the chain, and in the shared mode the key, to
