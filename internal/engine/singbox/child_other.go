@@ -7,6 +7,7 @@ package singbox
 
 import (
 	"errors"
+	"os/exec"
 	"syscall"
 )
 
@@ -16,3 +17,5 @@ func childAttr(name string) (*syscall.SysProcAttr, error) {
 	}
 	return &syscall.SysProcAttr{Setpgid: true}, nil
 }
+
+func startChild(cmd *exec.Cmd, harden bool) error { return cmd.Start() }

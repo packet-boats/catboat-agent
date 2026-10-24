@@ -62,14 +62,15 @@ install -m 755 packaging/openrc/catboat-agent /etc/init.d/
 rc-update add catboat-agent default && rc-service catboat-agent start
 ```
 
-Without systemd the Agent runs the engine as a child process in a process
-group of its own, as the `chantey` user (enroll creates it with BusyBox's
-`adduser`) with only `CAP_NET_BIND_SERVICE`, but without the unit's read-only
-system. OpenRC leaves the engine running when it stops the Agent, so
+Without systemd the Agent runs the engine as a child process in a process group
+of its own, as the `chantey` user (enroll creates it with BusyBox's `adduser`)
+with only `CAP_NET_BIND_SERVICE` and no way to gain other privileges, not even
+through a setuid program, as in the engine unit, but without the unit's
+read-only system. OpenRC leaves the engine running when it stops the Agent, so
 `rc-service catboat-agent restart` keeps every connection and the next Agent
 process takes the engine over, as under systemd. Keep `rc_cgroup_cleanup` off
-in `/etc/rc.conf`, the default, or stopping the Agent stops the engine too.
-The Agent logs to `/var/log/catboat-agent.log`.
+in `/etc/rc.conf`, the default, or stopping the Agent stops the engine too. The
+Agent logs to `/var/log/catboat-agent.log`.
 
 ## Supported systems
 

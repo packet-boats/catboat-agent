@@ -253,8 +253,8 @@ func TestDriverEngineOutlivesAgent(t *testing.T) {
 }
 
 // As a child process with User set, the engine runs as that user with only
-// the capability to bind ports below 1024, outlives the Agent and is
-// adopted. It needs root and CATBOAT_TEST_ENGINE_USER, and is skipped
+// the capability to bind ports below 1024 and no way to gain others,
+// outlives the Agent and is adopted. It needs root and CATBOAT_TEST_ENGINE_USER, and is skipped
 // otherwise.
 func TestDriverChildAsUser(t *testing.T) {
 	name := os.Getenv("CATBOAT_TEST_ENGINE_USER")
@@ -287,6 +287,10 @@ func TestDriverChildAsUser(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^CapEff:\t0000000000000400$`).Match(status) {
 		t.Fatalf("the engine has other capabilities than CAP_NET_BIND_SERVICE:\n%s", status)
+	}
+	if !regexp.MustCompile(`(?m)^CapBnd:\t0000000000000400$`).Match(status) ||
+		!regexp.MustCompile(`(?m)^NoNewPrivs:\t1$`).Match(status) {
+		t.Fatalf("the engine could gain privileges:\n%s", status)
 	}
 	if !listening(port) {
 		t.Fatalf("the engine does not serve on port %d", port)

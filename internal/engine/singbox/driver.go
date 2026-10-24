@@ -642,7 +642,7 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 		}
 		cmd.Stdout, cmd.Stderr = logf, logf
 		cmd.SysProcAttr = attr
-		if err := cmd.Start(); err != nil {
+		if err := startChild(cmd, d.User != ""); err != nil {
 			logf.Close()
 			return err
 		}
