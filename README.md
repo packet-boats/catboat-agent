@@ -114,7 +114,7 @@ engine unit, and testing Alpine for every release are planned.
 | `internal/control` | the control stream and command handling |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
 | `internal/probe` | SOCKS5 and path probes against the echo endpoint |
-| `packaging/systemd`, `packaging/openrc` | the Agent's systemd unit and OpenRC service |
+| `packaging` | the Agent's systemd unit and OpenRC service, also as Go strings for the control plane's install script |
 | `test/distros` | the driver tests and install steps on several distributions, and on Alpine |
 
 `CATBOAT_TEST_SINGBOX=/path/to/chantey go test ./internal/engine/singbox/` runs
