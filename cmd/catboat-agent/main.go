@@ -22,6 +22,7 @@ import (
 
 	"github.com/packet-boats/catboat-agent/internal/clock"
 	"github.com/packet-boats/catboat-agent/internal/control"
+	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 	"github.com/packet-boats/catboat-agent/internal/enroll"
 	"github.com/packet-boats/catboat-agent/internal/usage"
 	"github.com/packet-boats/catboat-agent/manifest"
@@ -99,6 +100,11 @@ func main() {
 		case "no":
 		case "auto":
 			engineSystemd = systemdBooted() && os.Geteuid() == 0
+			if v := singbox.SystemdVersion(); engineSystemd && v > 0 && v < singbox.MinSystemd {
+				log.Warn("this systemd is too old to run the engine as a unit; it runs as a child process",
+					"systemd", v, "needs", singbox.MinSystemd)
+				engineSystemd = false
+			}
 		default:
 			log.Error("--engine-systemd must be yes, no or auto")
 			os.Exit(2)

@@ -312,6 +312,21 @@ func TestDriverEngineUnit(t *testing.T) {
 	}
 }
 
+func TestParseSystemdVersion(t *testing.T) {
+	for in, want := range map[string]int{
+		"systemd 239 (239-82.el8_10.19)\n+PAM +AUDIT":   239,
+		"systemd 255 (255.4-1ubuntu8.18)":               255,
+		"systemd 257 (257-23.el10_2.2.alma.1-gdb72f78)": 257,
+		"":          0,
+		"something": 0,
+		"systemd x": 0,
+	} {
+		if got := parseSystemdVersion(in); got != want {
+			t.Errorf("%q: %d, want %d", in, got, want)
+		}
+	}
+}
+
 func TestUnknownSetting(t *testing.T) {
 	for in, want := range map[string]string{
 		"Unknown assignment: LockPersonality=yes\n":                      "LockPersonality",

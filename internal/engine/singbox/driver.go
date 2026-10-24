@@ -906,6 +906,39 @@ var sandbox = []string{
 	"SystemCallFilter=@system-service",
 }
 
+// MinSystemd is the oldest systemd that can run the engine as a unit: the
+// unit is removed after it stops (--collect) only from 236 on.
+const MinSystemd = 236
+
+var systemdVersion struct {
+	once sync.Once
+	v    int
+}
+
+// SystemdVersion returns the version of the running systemd, or 0 when it
+// cannot be read.
+func SystemdVersion() int {
+	systemdVersion.once.Do(func() {
+		out, err := exec.Command("systemctl", "--version").Output()
+		if err != nil {
+			return
+		}
+		systemdVersion.v = parseSystemdVersion(string(out))
+	})
+	return systemdVersion.v
+}
+
+// parseSystemdVersion reads the first line of systemctl --version, such as
+// "systemd 239 (239-82.el8_10.19)".
+func parseSystemdVersion(s string) int {
+	f := strings.Fields(s)
+	if len(f) < 2 || f[0] != "systemd" {
+		return 0
+	}
+	v, _ := strconv.Atoi(f[1])
+	return v
+}
+
 // letEngineRead gives d.User's group a way through the state directory to
 // the running configuration and to bin: search only on the directories,
 // read on config.json. Everything else in the state directory stays the
