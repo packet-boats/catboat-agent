@@ -4,6 +4,10 @@
 package control
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
 	"log/slog"
 	"slices"
 	"testing"
@@ -13,6 +17,7 @@ import (
 
 	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
 	"github.com/packet-boats/catboat-agent/internal/auditlog"
+	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 	"github.com/packet-boats/catboat-agent/internal/state"
 )
 
@@ -133,5 +138,36 @@ func TestInboundUsers(t *testing.T) {
 		if got[name] != cred {
 			t.Errorf("user %s: got %q, want %q", name, got[name], cred)
 		}
+	}
+}
+
+func TestGenerateCertificateKey(t *testing.T) {
+	dir := t.TempDir()
+	log := slog.New(slog.DiscardHandler)
+	a := &Agent{Log: log, dir: &state.Dir{Path: dir}, driver: &singbox.Driver{StateDir: dir, Log: log}}
+	gen := func(m *agentv1.GenerateCertificateKey) *agentv1.AgentEnvelope {
+		return a.dispatch(context.Background(), &agentv1.ControllerEnvelope{OperationId: "op",
+			Body: &agentv1.ControllerEnvelope_GenerateCertificateKey{GenerateCertificateKey: m}})
+	}
+	id := "6f0c1a9e-3b2d-4c5e-8f70-112233445566"
+	r := gen(&agentv1.GenerateCertificateKey{CertificateId: id, SelfSigned: true}).GetCertificateKey()
+	if r.GetResult() != agentv1.Result_RESULT_OK || r.CertificateId != id || len(r.SpkiSha256) != 32 || len(r.CsrDer) != 0 {
+		t.Fatalf("self-signed: %+v", r)
+	}
+	cert, err := x509.ParseCertificate(r.CertificateDer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo); !bytes.Equal(sum[:], r.SpkiSha256) {
+		t.Error("spki_sha256 is not the certificate's")
+	}
+
+	r = gen(&agentv1.GenerateCertificateKey{CertificateId: "../x", SelfSigned: true}).GetCertificateKey()
+	if r.GetResult() != agentv1.Result_RESULT_FAILED || r.ErrorDetail == "" || len(r.SpkiSha256) != 0 {
+		t.Errorf("a bad ID: %+v", r)
+	}
+	// Keys for a CSR come with ACME certificates, which this Agent does not do yet.
+	if u := gen(&agentv1.GenerateCertificateKey{CertificateId: id}).GetUnsupported(); u.GetFieldNumber() != 24 {
+		t.Errorf("a CSR request: %v, want unsupported field 24", u)
 	}
 }

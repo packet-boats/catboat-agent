@@ -959,11 +959,7 @@ func (d *Driver) letEngineRead(bin string) error {
 	if d.User == "" {
 		return nil
 	}
-	u, err := user.Lookup(d.User)
-	if err != nil {
-		return err
-	}
-	gid, err := strconv.Atoi(u.Gid)
+	gid, err := lookupGID(d.User)
 	if err != nil {
 		return err
 	}
@@ -992,6 +988,14 @@ func (d *Driver) letEngineRead(bin string) error {
 		}
 	}
 	return nil
+}
+
+func lookupGID(name string) (int, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(u.Gid)
 }
 
 // unitPID returns the main PID of d.Unit, or 0 when it is not running.

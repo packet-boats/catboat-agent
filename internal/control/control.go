@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -470,6 +471,8 @@ func bodyKey(msg *agentv1.ControllerEnvelope) string {
 		kind, rev = "rollback", b.Rollback.ToRevision
 	case *agentv1.ControllerEnvelope_InstallEngine:
 		kind = "install_engine/" + b.InstallEngine.Version
+	case *agentv1.ControllerEnvelope_GenerateCertificateKey:
+		kind = "certificate_key/" + b.GenerateCertificateKey.CertificateId // a resent rotation rotates once
 	default:
 		return ""
 	}
@@ -557,6 +560,11 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 	case *agentv1.ControllerEnvelope_Endpoints:
 		a.setEndpoints(b.Endpoints)
 		return nil
+	case *agentv1.ControllerEnvelope_GenerateCertificateKey:
+		if !b.GenerateCertificateKey.SelfSigned {
+			return unsupported(msg) // keys for a CSR come with ACME certificates
+		}
+		return a.selfSigned(b.GenerateCertificateKey)
 	case *agentv1.ControllerEnvelope_Close:
 		start := time.Now()
 		n, err := a.usage.Close(ctx, b.Close.CredentialIds, b.Close.ConnectionIds)
@@ -569,6 +577,21 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 	default:
 		return unsupported(msg)
 	}
+}
+
+// selfSigned makes, or keeps, a self-signed certificate for the engine's TLS
+// inbounds and returns what clients pin.
+func (a *Agent) selfSigned(m *agentv1.GenerateCertificateKey) *agentv1.AgentEnvelope {
+	ready := &agentv1.CertificateKeyReady{CertificateId: m.CertificateId, Result: agentv1.Result_RESULT_OK}
+	c, err := a.driver.SelfSignedCertificate(m.CertificateId, m.KeyType, m.DnsNames, m.RotateKey)
+	if err != nil {
+		ready.Result, ready.ErrorDetail = agentv1.Result_RESULT_FAILED, err.Error()
+		a.Log.Error("could not make a self-signed certificate", "certificate", m.CertificateId, "err", err)
+	} else {
+		ready.SpkiSha256, ready.CertificateDer = c.SPKISHA256[:], c.Certificate
+		a.Log.Info("self-signed certificate ready", "certificate", m.CertificateId, "spki_sha256", hex.EncodeToString(c.SPKISHA256[:]))
+	}
+	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_CertificateKey{CertificateKey: ready}}
 }
 
 // unsupported answers a message this Agent does not handle, so that the

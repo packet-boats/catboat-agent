@@ -29,7 +29,10 @@ catboat-agent run
 
 `catboatctl hosts token --name <host>` prints the exact command. State lives in
 `/var/lib/catboat-agent` (`--state-dir`): the key and certificate, the pinned CA,
-installed engines, and `releases/` with the `current` and `lkg` links.
+installed engines, `releases/` with the `current` and `lkg` links, and
+`certificates/` with the keys and certificates of the engine's TLS inbounds.
+Those keys are made on the Host and never leave it; only the Agent and the
+engine's user can read them.
 
 ## Run as a service
 
