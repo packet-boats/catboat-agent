@@ -47,9 +47,20 @@ engine unit stops the Host from serving until the Agent starts it again.
 `catboat-agent enroll`, run as root, creates the `chantey` system user if it
 does not exist (the Agent's unit keeps `/etc` read-only, so the service
 cannot). If the user is still missing when the Agent starts the engine, it
-runs as root, in the same sandbox, with a warning in the Agent's log. `--engine-systemd no` runs the engine as a child process
-instead, which also outlives an Agent that exits but not a stop of the
-Agent's unit.
+runs as root, in the same sandbox, with a warning in the Agent's log.
+`--engine-systemd no` runs the engine as a child process instead, which also
+outlives an Agent that exits but not a stop of the Agent's unit.
+
+## Supported systems
+
+Linux on amd64 with systemd. Debian 12 and 13, Ubuntu 22.04 and 24.04, and
+AlmaLinux 8, 9 and 10 (the same releases as RHEL and Rocky Linux) are tested:
+`test/distros/run.sh` boots each one with its own systemd in a container and
+runs the driver tests and the install steps above. A systemd that does not
+know some of the engine unit's sandbox settings, such as 239 on RHEL 8, runs
+the unit without them, and the Agent logs which; before systemd 236 the
+engine runs as a child process. Other distributions with systemd should work
+but are not tested. The official sing-box build needs glibc.
 
 ## Layout
 
@@ -62,6 +73,7 @@ Agent's unit.
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
 | `internal/probe` | SOCKS5 and path probes against the echo endpoint |
 | `packaging/systemd` | the Agent's systemd unit |
+| `test/distros` | the driver tests and install steps on several distributions |
 
 `CATBOAT_TEST_SINGBOX=/path/to/sing-box go test ./internal/engine/singbox/` runs
 the driver tests against a real engine.
