@@ -53,6 +53,24 @@ runs as root, in the same sandbox, with a warning in the Agent's log.
 `chantey` user, which outlives an Agent that exits but not a stop of the
 Agent's unit.
 
+### Under OpenRC (Alpine)
+
+```sh
+install -m 755 catboat-agent /usr/local/bin/
+catboat-agent enroll ...
+install -m 755 packaging/openrc/catboat-agent /etc/init.d/
+rc-update add catboat-agent default && rc-service catboat-agent start
+```
+
+Without systemd the Agent runs the engine as a child process in a process
+group of its own, as the `chantey` user (enroll creates it with BusyBox's
+`adduser`) with only `CAP_NET_BIND_SERVICE`, but without the unit's read-only
+system. OpenRC leaves the engine running when it stops the Agent, so
+`rc-service catboat-agent restart` keeps every connection and the next Agent
+process takes the engine over, as under systemd. Keep `rc_cgroup_cleanup` off
+in `/etc/rc.conf`, the default, or stopping the Agent stops the engine too.
+The Agent logs to `/var/log/catboat-agent.log`.
+
 ## Supported systems
 
 Linux on amd64 and arm64 with systemd. Debian 12 and 13, Ubuntu 22.04 and
@@ -69,6 +87,12 @@ as `unconfined_service_t`, like other services without a policy of their
 own. Other distributions with systemd should work but are not tested. Chantey
 is a static build, so it needs no particular C library.
 
+Alpine Linux is best effort for now, on amd64 and arm64: it is not tested
+for each release, and `test/distros/alpine.sh` runs the driver tests and the
+OpenRC install steps above in an Alpine container as a smoke test. Running
+the engine as an OpenRC service of its own, with the same limits as the
+engine unit, and testing Alpine for every release are planned.
+
 ## Layout
 
 | Path | What |
@@ -79,8 +103,8 @@ is a static build, so it needs no particular C library.
 | `internal/control` | the control stream and command handling |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
 | `internal/probe` | SOCKS5 and path probes against the echo endpoint |
-| `packaging/systemd` | the Agent's systemd unit |
-| `test/distros` | the driver tests and install steps on several distributions |
+| `packaging/systemd`, `packaging/openrc` | the Agent's systemd unit and OpenRC service |
+| `test/distros` | the driver tests and install steps on several distributions, and on Alpine |
 
 `CATBOAT_TEST_SINGBOX=/path/to/chantey go test ./internal/engine/singbox/` runs
 the driver tests against a real engine: a Chantey binary, or one from an

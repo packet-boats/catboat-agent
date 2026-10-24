@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+# Copyright 2026 Packet Boats
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Catboat Agent under OpenRC, as on Alpine Linux. Without systemd the
+# Agent runs the engine as a child process in a process group of its own, as
+# the chantey user, and leaves it running when it exits, so restarting or
+# upgrading the Agent keeps every connection: the next Agent process takes
+# the engine over. Keep rc_cgroup_cleanup off in /etc/rc.conf (the default),
+# or stopping this service stops the engine too.
+
+name="Catboat Agent"
+description="Connects this host to the Catboat control plane and runs its engine"
+command=/usr/local/bin/catboat-agent
+command_args="run"
+supervisor=supervise-daemon
+respawn_delay=2
+respawn_max=0
+output_log=/var/log/catboat-agent.log
+error_log=/var/log/catboat-agent.log
+# The engine inherits this limit, as the engine unit sets it under systemd.
+rc_ulimit="-n 1048576"
+
+depend() {
+	need net
+	after firewall
+}
