@@ -405,12 +405,20 @@ func (a *Agent) send(env *agentv1.AgentEnvelope) error {
 	return a.stream.Send(env)
 }
 
+// engineMode is how the engine runs, as the Host's facts report it.
+func (a *Agent) engineMode() string {
+	if a.EngineSystemd {
+		return facts.EngineSystemdUnit
+	}
+	return facts.EngineChildProcess
+}
+
 func (a *Agent) heartbeat() error {
 	hb := &agentv1.Heartbeat{
 		ProtocolVersion: agentv1.ProtocolVersion_PROTOCOL_VERSION_1,
 		AgentVersion:    a.Version,
 		Capabilities:    capabilities,
-		Facts:           facts.Collect(a.Version, a.SourceAddress),
+		Facts:           facts.Collect(a.Version, a.SourceAddress, a.engineMode()),
 		SentAt:          timestamppb.Now(),
 		LkgRevision:     a.driver.LKGRevision(),
 		Engine:          &agentv1.EngineStatus{Engine: singbox.EngineName},

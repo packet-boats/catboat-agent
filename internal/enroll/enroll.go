@@ -73,7 +73,7 @@ func Run(ctx context.Context, o Options) (*state.Enrollment, error) {
 	resp, err := agentv1.NewEnrollmentClient(cc).Enroll(ctx, &agentv1.EnrollRequest{
 		Token:  o.Token,
 		CsrDer: csr,
-		Facts:  facts.Collect(o.AgentVersion, o.SourceAddress),
+		Facts:  facts.Collect(o.AgentVersion, o.SourceAddress, ""),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("enroll: %w", err)

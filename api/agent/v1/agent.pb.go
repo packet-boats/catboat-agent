@@ -541,6 +541,15 @@ type HostFacts struct {
 	AgentVersion  string                 `protobuf:"bytes,5,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
 	Addresses     []string               `protobuf:"bytes,6,rep,name=addresses,proto3" json:"addresses,omitempty"`                              // non-loopback interface addresses
 	SourceAddress string                 `protobuf:"bytes,7,opt,name=source_address,json=sourceAddress,proto3" json:"source_address,omitempty"` // local address the Agent was told to dial from, if any
+	// ID and VERSION_ID from /etc/os-release, such as "alpine" and "3.24.3".
+	Distro        string `protobuf:"bytes,8,opt,name=distro,proto3" json:"distro,omitempty"`
+	DistroVersion string `protobuf:"bytes,9,opt,name=distro_version,json=distroVersion,proto3" json:"distro_version,omitempty"`
+	// The init system that runs the Host: "systemd", "openrc", or empty when
+	// the Agent cannot tell.
+	InitSystem string `protobuf:"bytes,10,opt,name=init_system,json=initSystem,proto3" json:"init_system,omitempty"`
+	// How the Agent runs the engine: "systemd_unit" or "child_process". Empty
+	// at enrollment, before the Agent has started it.
+	EngineMode    string `protobuf:"bytes,11,opt,name=engine_mode,json=engineMode,proto3" json:"engine_mode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -620,6 +629,34 @@ func (x *HostFacts) GetAddresses() []string {
 func (x *HostFacts) GetSourceAddress() string {
 	if x != nil {
 		return x.SourceAddress
+	}
+	return ""
+}
+
+func (x *HostFacts) GetDistro() string {
+	if x != nil {
+		return x.Distro
+	}
+	return ""
+}
+
+func (x *HostFacts) GetDistroVersion() string {
+	if x != nil {
+		return x.DistroVersion
+	}
+	return ""
+}
+
+func (x *HostFacts) GetInitSystem() string {
+	if x != nil {
+		return x.InitSystem
+	}
+	return ""
+}
+
+func (x *HostFacts) GetEngineMode() string {
+	if x != nil {
+		return x.EngineMode
 	}
 	return ""
 }
@@ -4581,7 +4618,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x18RenewCertificateResponse\x12'\n" +
 	"\x0fcertificate_der\x18\x01 \x01(\fR\x0ecertificateDer\x12 \n" +
 	"\fca_chain_der\x18\x02 \x03(\fR\n" +
-	"caChainDer\"\xcd\x01\n" +
+	"caChainDer\"\xce\x02\n" +
 	"\tHostFacts\x12\x1a\n" +
 	"\bhostname\x18\x01 \x01(\tR\bhostname\x12\x0e\n" +
 	"\x02os\x18\x02 \x01(\tR\x02os\x12\x12\n" +
@@ -4589,7 +4626,14 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x06kernel\x18\x04 \x01(\tR\x06kernel\x12#\n" +
 	"\ragent_version\x18\x05 \x01(\tR\fagentVersion\x12\x1c\n" +
 	"\taddresses\x18\x06 \x03(\tR\taddresses\x12%\n" +
-	"\x0esource_address\x18\a \x01(\tR\rsourceAddress\"\xe9\x06\n" +
+	"\x0esource_address\x18\a \x01(\tR\rsourceAddress\x12\x16\n" +
+	"\x06distro\x18\b \x01(\tR\x06distro\x12%\n" +
+	"\x0edistro_version\x18\t \x01(\tR\rdistroVersion\x12\x1f\n" +
+	"\vinit_system\x18\n" +
+	" \x01(\tR\n" +
+	"initSystem\x12\x1f\n" +
+	"\vengine_mode\x18\v \x01(\tR\n" +
+	"engineMode\"\xe9\x06\n" +
 	"\rAgentEnvelope\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12!\n" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12+\n" +

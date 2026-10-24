@@ -68,6 +68,15 @@ message HostFacts {
   string agent_version = 5;
   repeated string addresses = 6; // non-loopback interface addresses
   string source_address = 7;      // local address the Agent was told to dial from, if any
+  // ID and VERSION_ID from /etc/os-release, such as "alpine" and "3.24.3".
+  string distro = 8;
+  string distro_version = 9;
+  // The init system that runs the Host: "systemd", "openrc", or empty when
+  // the Agent cannot tell.
+  string init_system = 10;
+  // How the Agent runs the engine: "systemd_unit" or "child_process". Empty
+  // at enrollment, before the Agent has started it.
+  string engine_mode = 11;
 }
 
 message AgentEnvelope {
