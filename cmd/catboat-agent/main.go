@@ -64,9 +64,9 @@ func main() {
 			fmt.Fprintln(os.Stderr, "enroll needs --server, --token and --ca-sha256")
 			os.Exit(2)
 		}
-		// The Agent's own unit keeps /etc read-only, so the engine's user is
-		// created here, where enroll runs as root from a shell.
-		if systemdBooted() && os.Geteuid() == 0 {
+		// The Agent's own systemd unit keeps /etc read-only, so the engine's
+		// user is created here, where enroll runs as root from a shell.
+		if os.Geteuid() == 0 {
 			if created, err := ensureUser(defaultEngineUser); err != nil {
 				log.Warn("could not create the engine's system user; create it before starting the Agent", "user", defaultEngineUser, "err", err)
 			} else if created {
@@ -120,7 +120,7 @@ func main() {
 				os.Exit(2)
 			}
 			if _, err := ensureUser(*engineUser); err != nil {
-				log.Warn("the engine runs as root: its system user is missing and could not be created here; run catboat-agent enroll as root, or create it with useradd --system",
+				log.Warn("the engine runs as root: its system user is missing and could not be created here; run catboat-agent enroll as root, or create it with useradd --system (adduser -S on Alpine)",
 					"user", *engineUser, "err", err)
 				*engineUser = ""
 			} else {
@@ -166,21 +166,41 @@ func main() {
 }
 
 // ensureUser creates name as a system user without a home or login shell
-// unless it exists, and reports whether it created it.
+// unless it exists, and reports whether it created it. It uses useradd, or
+// BusyBox's addgroup and adduser where there is no useradd, as on Alpine.
 func ensureUser(name string) (bool, error) {
 	if _, err := user.Lookup(name); err == nil {
 		return false, nil
 	}
+	_, groupErr := user.LookupGroup(name) // a group left behind by an earlier userdel is reused
+	if _, err := exec.LookPath("useradd"); err != nil {
+		if groupErr != nil {
+			if err := run("addgroup", "-S", name); err != nil {
+				return false, err
+			}
+		}
+		err := run("adduser", "-S", "-D", "-H", "-h", "/nonexistent", "-s", "/sbin/nologin", "-G", name, name)
+		return err == nil, err
+	}
 	group := "--user-group"
-	if _, err := user.LookupGroup(name); err == nil {
-		group = "--gid=" + name // left behind by an earlier userdel
+	if groupErr == nil {
+		group = "--gid=" + name
 	}
-	out, err := exec.Command("useradd", "--system", group, "--no-create-home",
-		"--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", name).CombinedOutput()
+	err := run("useradd", "--system", group, "--no-create-home",
+		"--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", name)
+	return err == nil, err
+}
+
+// run runs a command and returns its output as the error when it fails.
+func run(name string, args ...string) error {
+	out, err := exec.Command(name, args...).CombinedOutput()
 	if err != nil {
-		return false, fmt.Errorf("useradd: %s", strings.TrimSpace(string(out)))
+		if len(out) == 0 {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		return fmt.Errorf("%s: %s", name, strings.TrimSpace(string(out)))
 	}
-	return true, nil
+	return nil
 }
 
 // systemdBooted reports whether systemd runs the system, as sd_booted does.
