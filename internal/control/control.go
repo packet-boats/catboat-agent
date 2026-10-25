@@ -38,6 +38,7 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/latency"
 	"github.com/packet-boats/catboat-agent/internal/probe"
 	"github.com/packet-boats/catboat-agent/internal/state"
+	"github.com/packet-boats/catboat-agent/internal/sysstat"
 	"github.com/packet-boats/catboat-agent/internal/usage"
 )
 
@@ -48,7 +49,7 @@ var HeartbeatInterval = 15 * time.Second
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints",
-	"reality_targets", "fallback_guards", "host_probes", "latency"}
+	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system"}
 
 type Agent struct {
 	StateDir      string
@@ -82,6 +83,7 @@ type Agent struct {
 	ctlMu   sync.Mutex
 	ctl     *state.Controller
 	usage   *usage.Service
+	sys     sysstat.Reader // CPU, memory and disk for the heartbeat
 	audit   *auditlog.Log
 	// reconnect is set when a session ends on purpose, after a renewal.
 	reconnect atomic.Bool
@@ -431,7 +433,12 @@ func (a *Agent) heartbeat() error {
 		LkgRevision:     a.driver.LKGRevision(),
 		Engine:          &agentv1.EngineStatus{Engine: singbox.EngineName},
 	}
-	if rel, pid, startedAt := a.driver.Running(); rel != nil {
+	rel, pid, startedAt := a.driver.Running()
+	if rel == nil {
+		pid = 0
+	}
+	hb.System = a.sys.Read(a.StateDir, pid)
+	if rel != nil {
 		hb.Engine.Version = rel.EngineVersion
 		hb.Engine.Running = true
 		hb.Engine.Pid = int32(pid)

@@ -147,6 +147,7 @@ message Heartbeat {
   HostFacts facts = 5;
   google.protobuf.Timestamp sent_at = 6;
   uint64 lkg_revision = 7;
+  HostSystem system = 8;                     // absent from Agents before host_system
 }
 
 message EngineStatus {
@@ -716,4 +717,26 @@ message AgentAuditEvent {
 
 message AuditAck {
   uint64 acked_through_sequence = 1;
+}
+
+// HostSystem is how busy the Host is, read from /proc at each heartbeat, for
+// the console's host page. It is the whole Host, not only the engine. A
+// value the Agent could not read is left out (unset, or 0 for a total); the
+// control plane shows it as unknown, never as zero.
+message HostSystem {
+  uint32 cpu_cores = 1;                      // CPUs online
+  // Busy and stolen share of all CPUs since the previous heartbeat, 0-100.
+  // Absent on the first heartbeat after the Agent starts.
+  optional float cpu_busy_percent = 2;
+  optional float cpu_steal_percent = 3;      // time the hypervisor gave to other guests
+  optional float load1 = 4;                  // one-minute load average
+  uint64 memory_total_bytes = 5;             // MemTotal
+  uint64 memory_available_bytes = 6;         // MemAvailable
+  uint64 swap_total_bytes = 7;
+  uint64 swap_free_bytes = 8;
+  string disk_path = 9;                      // the Agent's state directory
+  uint64 disk_total_bytes = 10;              // its file system
+  uint64 disk_available_bytes = 11;          // free to unprivileged users
+  uint64 uptime_seconds = 12;
+  uint64 engine_rss_bytes = 13;              // the engine's resident memory; 0 when it is not running
 }

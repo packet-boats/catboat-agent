@@ -91,7 +91,12 @@ Agent logs to `/var/log/catboat-agent.log`, and the logrotate file rotates
 it and the engine's log weekly; under systemd, journald keeps the Agent's.
 On a system without systemd, `enroll` says that it is best effort on Alpine
 and not supported elsewhere. The Agent reports the distribution, the init
-system and how it runs the engine with the Host's other facts.
+system and how it runs the engine with the Host's other facts. Each heartbeat
+also says how busy the Host is, for the console's System card: CPU busy and
+stolen time since the last heartbeat, the one-minute load, memory and swap,
+the file system that holds the Agent's state, uptime and the engine's
+resident memory, all read from `/proc` and `statfs`. A figure it can't read
+is left out rather than sent as zero.
 
 ## Supported systems
 
@@ -146,6 +151,7 @@ Node.
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
 | `internal/probe` | SOCKS5, path, REALITY site and exit (UDP and IPv6) probes |
 | `internal/latency` | the latency responder and the round trips to Hosts and Nodes |
+| `internal/sysstat` | CPU, load, memory, disk and uptime for the heartbeat |
 | `packaging` | the Agent's systemd unit and OpenRC service, also as Go strings for the control plane's install script |
 | `test/distros` | the driver tests and install steps on several distributions, and on Alpine |
 
