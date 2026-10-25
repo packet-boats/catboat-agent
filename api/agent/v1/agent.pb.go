@@ -138,9 +138,10 @@ func (DeploymentPhase) EnumDescriptor() ([]byte, []int) {
 type Result int32
 
 const (
-	Result_RESULT_UNSPECIFIED Result = 0
-	Result_RESULT_OK          Result = 1
-	Result_RESULT_FAILED      Result = 2
+	Result_RESULT_UNSPECIFIED  Result = 0
+	Result_RESULT_OK           Result = 1
+	Result_RESULT_FAILED       Result = 2
+	Result_RESULT_INCONCLUSIVE Result = 3 // a probe that couldn't tell, such as one whose echo endpoint didn't answer
 )
 
 // Enum value maps for Result.
@@ -149,11 +150,13 @@ var (
 		0: "RESULT_UNSPECIFIED",
 		1: "RESULT_OK",
 		2: "RESULT_FAILED",
+		3: "RESULT_INCONCLUSIVE",
 	}
 	Result_value = map[string]int32{
-		"RESULT_UNSPECIFIED": 0,
-		"RESULT_OK":          1,
-		"RESULT_FAILED":      2,
+		"RESULT_UNSPECIFIED":  0,
+		"RESULT_OK":           1,
+		"RESULT_FAILED":       2,
+		"RESULT_INCONCLUSIVE": 3,
 	}
 )
 
@@ -297,7 +300,7 @@ func (x AgentUpgradeEvent_Stage) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AgentUpgradeEvent_Stage.Descriptor instead.
 func (AgentUpgradeEvent_Stage) EnumDescriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{40, 0}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{41, 0}
 }
 
 type EnrollRequest struct {
@@ -3173,6 +3176,7 @@ type ProbeConfig struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Nodes          []*NodeProbe           `protobuf:"bytes,1,rep,name=nodes,proto3" json:"nodes,omitempty"`
 	RealityTargets []*RealityTargetProbe  `protobuf:"bytes,2,rep,name=reality_targets,json=realityTargets,proto3" json:"reality_targets,omitempty"`
+	Host           *HostProbe             `protobuf:"bytes,3,opt,name=host,proto3" json:"host,omitempty"` // sent to Agents that list "host_probes"
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -3221,6 +3225,97 @@ func (x *ProbeConfig) GetRealityTargets() []*RealityTargetProbe {
 	return nil
 }
 
+func (x *ProbeConfig) GetHost() *HostProbe {
+	if x != nil {
+		return x.Host
+	}
+	return nil
+}
+
+// HostProbe asks the Agent what its own Host reaches when it is a route's
+// exit and sends traffic to destinations itself. The Agent answers with one
+// ProbeResult per property, each with target_id host_id:
+//
+//	udp_outbound  a datagram reaches the UDP echo endpoint at
+//	              udp_echo_address and its answer comes back; value is the
+//	              source address the echo saw. RESULT_INCONCLUSIVE when no
+//	              answer came, which may be the control plane's firewall.
+//	ipv6_egress   echo_url answers over IPv6; value is the source address it
+//	              saw. RESULT_FAILED when the Host has no global IPv6
+//	              address, RESULT_INCONCLUSIVE when it has one but the echo
+//	              endpoint can't be reached over IPv6.
+//
+// The UDP echo request is "CBU1", udp_token and padding to 128 bytes; the
+// answer is "CBU1", the token and the source address as "ip:port", and is
+// never longer than the request.
+type HostProbe struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	HostId         string                 `protobuf:"bytes,1,opt,name=host_id,json=hostId,proto3" json:"host_id,omitempty"`
+	EchoUrl        string                 `protobuf:"bytes,2,opt,name=echo_url,json=echoUrl,proto3" json:"echo_url,omitempty"`
+	UdpEchoAddress string                 `protobuf:"bytes,3,opt,name=udp_echo_address,json=udpEchoAddress,proto3" json:"udp_echo_address,omitempty"` // host:port
+	UdpToken       []byte                 `protobuf:"bytes,4,opt,name=udp_token,json=udpToken,proto3" json:"udp_token,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *HostProbe) Reset() {
+	*x = HostProbe{}
+	mi := &file_agent_v1_agent_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HostProbe) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HostProbe) ProtoMessage() {}
+
+func (x *HostProbe) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HostProbe.ProtoReflect.Descriptor instead.
+func (*HostProbe) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *HostProbe) GetHostId() string {
+	if x != nil {
+		return x.HostId
+	}
+	return ""
+}
+
+func (x *HostProbe) GetEchoUrl() string {
+	if x != nil {
+		return x.EchoUrl
+	}
+	return ""
+}
+
+func (x *HostProbe) GetUdpEchoAddress() string {
+	if x != nil {
+		return x.UdpEchoAddress
+	}
+	return ""
+}
+
+func (x *HostProbe) GetUdpToken() []byte {
+	if x != nil {
+		return x.UdpToken
+	}
+	return nil
+}
+
 // NodeProbe asks the Host that will dial an external Node to probe it.
 type NodeProbe struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -3236,7 +3331,7 @@ type NodeProbe struct {
 
 func (x *NodeProbe) Reset() {
 	*x = NodeProbe{}
-	mi := &file_agent_v1_agent_proto_msgTypes[34]
+	mi := &file_agent_v1_agent_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3248,7 +3343,7 @@ func (x *NodeProbe) String() string {
 func (*NodeProbe) ProtoMessage() {}
 
 func (x *NodeProbe) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[34]
+	mi := &file_agent_v1_agent_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3261,7 +3356,7 @@ func (x *NodeProbe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeProbe.ProtoReflect.Descriptor instead.
 func (*NodeProbe) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{34}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *NodeProbe) GetNodeId() string {
@@ -3334,7 +3429,7 @@ type RealityTargetProbe struct {
 
 func (x *RealityTargetProbe) Reset() {
 	*x = RealityTargetProbe{}
-	mi := &file_agent_v1_agent_proto_msgTypes[35]
+	mi := &file_agent_v1_agent_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3346,7 +3441,7 @@ func (x *RealityTargetProbe) String() string {
 func (*RealityTargetProbe) ProtoMessage() {}
 
 func (x *RealityTargetProbe) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[35]
+	mi := &file_agent_v1_agent_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3359,7 +3454,7 @@ func (x *RealityTargetProbe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RealityTargetProbe.ProtoReflect.Descriptor instead.
 func (*RealityTargetProbe) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{35}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *RealityTargetProbe) GetTargetId() string {
@@ -3398,7 +3493,7 @@ type EngineSwitch struct {
 
 func (x *EngineSwitch) Reset() {
 	*x = EngineSwitch{}
-	mi := &file_agent_v1_agent_proto_msgTypes[36]
+	mi := &file_agent_v1_agent_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3410,7 +3505,7 @@ func (x *EngineSwitch) String() string {
 func (*EngineSwitch) ProtoMessage() {}
 
 func (x *EngineSwitch) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[36]
+	mi := &file_agent_v1_agent_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3423,7 +3518,7 @@ func (x *EngineSwitch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EngineSwitch.ProtoReflect.Descriptor instead.
 func (*EngineSwitch) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{36}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{37}
 }
 
 // PolicySnapshot carries the settings the Agent needs to meter and enforce on
@@ -3448,7 +3543,7 @@ type PolicySnapshot struct {
 
 func (x *PolicySnapshot) Reset() {
 	*x = PolicySnapshot{}
-	mi := &file_agent_v1_agent_proto_msgTypes[37]
+	mi := &file_agent_v1_agent_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3460,7 +3555,7 @@ func (x *PolicySnapshot) String() string {
 func (*PolicySnapshot) ProtoMessage() {}
 
 func (x *PolicySnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[37]
+	mi := &file_agent_v1_agent_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3473,7 +3568,7 @@ func (x *PolicySnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicySnapshot.ProtoReflect.Descriptor instead.
 func (*PolicySnapshot) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{37}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *PolicySnapshot) GetBillingTimezone() string {
@@ -3539,7 +3634,7 @@ type AgentUpgrade struct {
 
 func (x *AgentUpgrade) Reset() {
 	*x = AgentUpgrade{}
-	mi := &file_agent_v1_agent_proto_msgTypes[38]
+	mi := &file_agent_v1_agent_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3551,7 +3646,7 @@ func (x *AgentUpgrade) String() string {
 func (*AgentUpgrade) ProtoMessage() {}
 
 func (x *AgentUpgrade) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[38]
+	mi := &file_agent_v1_agent_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3564,7 +3659,7 @@ func (x *AgentUpgrade) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentUpgrade.ProtoReflect.Descriptor instead.
 func (*AgentUpgrade) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{38}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *AgentUpgrade) GetVersion() string {
@@ -3611,7 +3706,7 @@ type AgentUpgradeConfirm struct {
 
 func (x *AgentUpgradeConfirm) Reset() {
 	*x = AgentUpgradeConfirm{}
-	mi := &file_agent_v1_agent_proto_msgTypes[39]
+	mi := &file_agent_v1_agent_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3623,7 +3718,7 @@ func (x *AgentUpgradeConfirm) String() string {
 func (*AgentUpgradeConfirm) ProtoMessage() {}
 
 func (x *AgentUpgradeConfirm) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[39]
+	mi := &file_agent_v1_agent_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3636,7 +3731,7 @@ func (x *AgentUpgradeConfirm) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentUpgradeConfirm.ProtoReflect.Descriptor instead.
 func (*AgentUpgradeConfirm) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{39}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *AgentUpgradeConfirm) GetVersion() string {
@@ -3661,7 +3756,7 @@ type AgentUpgradeEvent struct {
 
 func (x *AgentUpgradeEvent) Reset() {
 	*x = AgentUpgradeEvent{}
-	mi := &file_agent_v1_agent_proto_msgTypes[40]
+	mi := &file_agent_v1_agent_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3673,7 +3768,7 @@ func (x *AgentUpgradeEvent) String() string {
 func (*AgentUpgradeEvent) ProtoMessage() {}
 
 func (x *AgentUpgradeEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[40]
+	mi := &file_agent_v1_agent_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3686,7 +3781,7 @@ func (x *AgentUpgradeEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentUpgradeEvent.ProtoReflect.Descriptor instead.
 func (*AgentUpgradeEvent) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{40}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *AgentUpgradeEvent) GetStage() AgentUpgradeEvent_Stage {
@@ -3737,7 +3832,7 @@ type ControlPlaneEndpoints struct {
 
 func (x *ControlPlaneEndpoints) Reset() {
 	*x = ControlPlaneEndpoints{}
-	mi := &file_agent_v1_agent_proto_msgTypes[41]
+	mi := &file_agent_v1_agent_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3749,7 +3844,7 @@ func (x *ControlPlaneEndpoints) String() string {
 func (*ControlPlaneEndpoints) ProtoMessage() {}
 
 func (x *ControlPlaneEndpoints) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[41]
+	mi := &file_agent_v1_agent_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3762,7 +3857,7 @@ func (x *ControlPlaneEndpoints) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControlPlaneEndpoints.ProtoReflect.Descriptor instead.
 func (*ControlPlaneEndpoints) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{41}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ControlPlaneEndpoints) GetAddresses() []string {
@@ -3803,7 +3898,7 @@ type GenerateCertificateKey struct {
 
 func (x *GenerateCertificateKey) Reset() {
 	*x = GenerateCertificateKey{}
-	mi := &file_agent_v1_agent_proto_msgTypes[42]
+	mi := &file_agent_v1_agent_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3815,7 +3910,7 @@ func (x *GenerateCertificateKey) String() string {
 func (*GenerateCertificateKey) ProtoMessage() {}
 
 func (x *GenerateCertificateKey) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[42]
+	mi := &file_agent_v1_agent_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3828,7 +3923,7 @@ func (x *GenerateCertificateKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateCertificateKey.ProtoReflect.Descriptor instead.
 func (*GenerateCertificateKey) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{42}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *GenerateCertificateKey) GetCertificateId() string {
@@ -3880,7 +3975,7 @@ type CertificateKeyReady struct {
 
 func (x *CertificateKeyReady) Reset() {
 	*x = CertificateKeyReady{}
-	mi := &file_agent_v1_agent_proto_msgTypes[43]
+	mi := &file_agent_v1_agent_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3892,7 +3987,7 @@ func (x *CertificateKeyReady) String() string {
 func (*CertificateKeyReady) ProtoMessage() {}
 
 func (x *CertificateKeyReady) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[43]
+	mi := &file_agent_v1_agent_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3905,7 +4000,7 @@ func (x *CertificateKeyReady) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertificateKeyReady.ProtoReflect.Descriptor instead.
 func (*CertificateKeyReady) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{43}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *CertificateKeyReady) GetCertificateId() string {
@@ -3966,7 +4061,7 @@ type InstallCertificate struct {
 
 func (x *InstallCertificate) Reset() {
 	*x = InstallCertificate{}
-	mi := &file_agent_v1_agent_proto_msgTypes[44]
+	mi := &file_agent_v1_agent_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3978,7 +4073,7 @@ func (x *InstallCertificate) String() string {
 func (*InstallCertificate) ProtoMessage() {}
 
 func (x *InstallCertificate) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[44]
+	mi := &file_agent_v1_agent_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3991,7 +4086,7 @@ func (x *InstallCertificate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstallCertificate.ProtoReflect.Descriptor instead.
 func (*InstallCertificate) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{44}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *InstallCertificate) GetCertificateId() string {
@@ -4038,7 +4133,7 @@ type ServedCertificates struct {
 
 func (x *ServedCertificates) Reset() {
 	*x = ServedCertificates{}
-	mi := &file_agent_v1_agent_proto_msgTypes[45]
+	mi := &file_agent_v1_agent_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4050,7 +4145,7 @@ func (x *ServedCertificates) String() string {
 func (*ServedCertificates) ProtoMessage() {}
 
 func (x *ServedCertificates) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[45]
+	mi := &file_agent_v1_agent_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4063,7 +4158,7 @@ func (x *ServedCertificates) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServedCertificates.ProtoReflect.Descriptor instead.
 func (*ServedCertificates) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{45}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ServedCertificates) GetItems() []*ServedCertificate {
@@ -4084,7 +4179,7 @@ type ServedCertificate struct {
 
 func (x *ServedCertificate) Reset() {
 	*x = ServedCertificate{}
-	mi := &file_agent_v1_agent_proto_msgTypes[46]
+	mi := &file_agent_v1_agent_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4096,7 +4191,7 @@ func (x *ServedCertificate) String() string {
 func (*ServedCertificate) ProtoMessage() {}
 
 func (x *ServedCertificate) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[46]
+	mi := &file_agent_v1_agent_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4109,7 +4204,7 @@ func (x *ServedCertificate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServedCertificate.ProtoReflect.Descriptor instead.
 func (*ServedCertificate) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{46}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ServedCertificate) GetCertificateId() string {
@@ -4143,7 +4238,7 @@ type FetchArtifactRequest struct {
 
 func (x *FetchArtifactRequest) Reset() {
 	*x = FetchArtifactRequest{}
-	mi := &file_agent_v1_agent_proto_msgTypes[47]
+	mi := &file_agent_v1_agent_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4155,7 +4250,7 @@ func (x *FetchArtifactRequest) String() string {
 func (*FetchArtifactRequest) ProtoMessage() {}
 
 func (x *FetchArtifactRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[47]
+	mi := &file_agent_v1_agent_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4168,7 +4263,7 @@ func (x *FetchArtifactRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchArtifactRequest.ProtoReflect.Descriptor instead.
 func (*FetchArtifactRequest) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{47}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *FetchArtifactRequest) GetName() string {
@@ -4196,7 +4291,7 @@ type ArtifactChunk struct {
 
 func (x *ArtifactChunk) Reset() {
 	*x = ArtifactChunk{}
-	mi := &file_agent_v1_agent_proto_msgTypes[48]
+	mi := &file_agent_v1_agent_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4208,7 +4303,7 @@ func (x *ArtifactChunk) String() string {
 func (*ArtifactChunk) ProtoMessage() {}
 
 func (x *ArtifactChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[48]
+	mi := &file_agent_v1_agent_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4221,7 +4316,7 @@ func (x *ArtifactChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactChunk.ProtoReflect.Descriptor instead.
 func (*ArtifactChunk) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{48}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ArtifactChunk) GetData() []byte {
@@ -4256,7 +4351,7 @@ type UsageSnapshotBatch struct {
 
 func (x *UsageSnapshotBatch) Reset() {
 	*x = UsageSnapshotBatch{}
-	mi := &file_agent_v1_agent_proto_msgTypes[49]
+	mi := &file_agent_v1_agent_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4268,7 +4363,7 @@ func (x *UsageSnapshotBatch) String() string {
 func (*UsageSnapshotBatch) ProtoMessage() {}
 
 func (x *UsageSnapshotBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[49]
+	mi := &file_agent_v1_agent_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4281,7 +4376,7 @@ func (x *UsageSnapshotBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageSnapshotBatch.ProtoReflect.Descriptor instead.
 func (*UsageSnapshotBatch) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{49}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *UsageSnapshotBatch) GetBatchId() uint64 {
@@ -4331,7 +4426,7 @@ type UsageSnapshot struct {
 
 func (x *UsageSnapshot) Reset() {
 	*x = UsageSnapshot{}
-	mi := &file_agent_v1_agent_proto_msgTypes[50]
+	mi := &file_agent_v1_agent_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4343,7 +4438,7 @@ func (x *UsageSnapshot) String() string {
 func (*UsageSnapshot) ProtoMessage() {}
 
 func (x *UsageSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[50]
+	mi := &file_agent_v1_agent_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4356,7 +4451,7 @@ func (x *UsageSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageSnapshot.ProtoReflect.Descriptor instead.
 func (*UsageSnapshot) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{50}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *UsageSnapshot) GetMeterId() string {
@@ -4478,7 +4573,7 @@ type UsageSource struct {
 
 func (x *UsageSource) Reset() {
 	*x = UsageSource{}
-	mi := &file_agent_v1_agent_proto_msgTypes[51]
+	mi := &file_agent_v1_agent_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4490,7 +4585,7 @@ func (x *UsageSource) String() string {
 func (*UsageSource) ProtoMessage() {}
 
 func (x *UsageSource) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[51]
+	mi := &file_agent_v1_agent_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4503,7 +4598,7 @@ func (x *UsageSource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageSource.ProtoReflect.Descriptor instead.
 func (*UsageSource) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{51}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *UsageSource) GetKind() string {
@@ -4539,7 +4634,7 @@ type UsageAck struct {
 
 func (x *UsageAck) Reset() {
 	*x = UsageAck{}
-	mi := &file_agent_v1_agent_proto_msgTypes[52]
+	mi := &file_agent_v1_agent_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4551,7 +4646,7 @@ func (x *UsageAck) String() string {
 func (*UsageAck) ProtoMessage() {}
 
 func (x *UsageAck) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[52]
+	mi := &file_agent_v1_agent_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4564,7 +4659,7 @@ func (x *UsageAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageAck.ProtoReflect.Descriptor instead.
 func (*UsageAck) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{52}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *UsageAck) GetMeterId() string {
@@ -4604,7 +4699,7 @@ type AgentAuditBatch struct {
 
 func (x *AgentAuditBatch) Reset() {
 	*x = AgentAuditBatch{}
-	mi := &file_agent_v1_agent_proto_msgTypes[53]
+	mi := &file_agent_v1_agent_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4616,7 +4711,7 @@ func (x *AgentAuditBatch) String() string {
 func (*AgentAuditBatch) ProtoMessage() {}
 
 func (x *AgentAuditBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[53]
+	mi := &file_agent_v1_agent_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4629,7 +4724,7 @@ func (x *AgentAuditBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentAuditBatch.ProtoReflect.Descriptor instead.
 func (*AgentAuditBatch) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{53}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *AgentAuditBatch) GetEvents() []*AgentAuditEvent {
@@ -4664,7 +4759,7 @@ type AgentAuditEvent struct {
 
 func (x *AgentAuditEvent) Reset() {
 	*x = AgentAuditEvent{}
-	mi := &file_agent_v1_agent_proto_msgTypes[54]
+	mi := &file_agent_v1_agent_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4676,7 +4771,7 @@ func (x *AgentAuditEvent) String() string {
 func (*AgentAuditEvent) ProtoMessage() {}
 
 func (x *AgentAuditEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[54]
+	mi := &file_agent_v1_agent_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4689,7 +4784,7 @@ func (x *AgentAuditEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentAuditEvent.ProtoReflect.Descriptor instead.
 func (*AgentAuditEvent) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{54}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *AgentAuditEvent) GetAgentSeq() uint64 {
@@ -4771,7 +4866,7 @@ type AuditAck struct {
 
 func (x *AuditAck) Reset() {
 	*x = AuditAck{}
-	mi := &file_agent_v1_agent_proto_msgTypes[55]
+	mi := &file_agent_v1_agent_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4783,7 +4878,7 @@ func (x *AuditAck) String() string {
 func (*AuditAck) ProtoMessage() {}
 
 func (x *AuditAck) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[55]
+	mi := &file_agent_v1_agent_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4796,7 +4891,7 @@ func (x *AuditAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditAck.ProtoReflect.Descriptor instead.
 func (*AuditAck) Descriptor() ([]byte, []int) {
-	return file_agent_v1_agent_proto_rawDescGZIP(), []int{55}
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *AuditAck) GetAckedThroughSequence() uint64 {
@@ -5064,10 +5159,16 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x06RESUME\x10\x04\"`\n" +
 	"\x10CloseConnections\x12%\n" +
 	"\x0ecredential_ids\x18\x01 \x03(\tR\rcredentialIds\x12%\n" +
-	"\x0econnection_ids\x18\x02 \x03(\tR\rconnectionIds\"\x8f\x01\n" +
+	"\x0econnection_ids\x18\x02 \x03(\tR\rconnectionIds\"\xc0\x01\n" +
 	"\vProbeConfig\x121\n" +
 	"\x05nodes\x18\x01 \x03(\v2\x1b.catboat.agent.v1.NodeProbeR\x05nodes\x12M\n" +
-	"\x0freality_targets\x18\x02 \x03(\v2$.catboat.agent.v1.RealityTargetProbeR\x0erealityTargets\"\xa5\x01\n" +
+	"\x0freality_targets\x18\x02 \x03(\v2$.catboat.agent.v1.RealityTargetProbeR\x0erealityTargets\x12/\n" +
+	"\x04host\x18\x03 \x01(\v2\x1b.catboat.agent.v1.HostProbeR\x04host\"\x86\x01\n" +
+	"\tHostProbe\x12\x17\n" +
+	"\ahost_id\x18\x01 \x01(\tR\x06hostId\x12\x19\n" +
+	"\becho_url\x18\x02 \x01(\tR\aechoUrl\x12(\n" +
+	"\x10udp_echo_address\x18\x03 \x01(\tR\x0eudpEchoAddress\x12\x1b\n" +
+	"\tudp_token\x18\x04 \x01(\fR\budpToken\"\xa5\x01\n" +
 	"\tNodeProbe\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x18\n" +
@@ -5216,11 +5317,12 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x19DEPLOYMENT_PHASE_ACTIVATE\x10\x02\x12\x1b\n" +
 	"\x17DEPLOYMENT_PHASE_VERIFY\x10\x03\x12\x1d\n" +
 	"\x19DEPLOYMENT_PHASE_ROLLBACK\x10\x04\x12\x1b\n" +
-	"\x17DEPLOYMENT_PHASE_COMMIT\x10\x05*B\n" +
+	"\x17DEPLOYMENT_PHASE_COMMIT\x10\x05*[\n" +
 	"\x06Result\x12\x16\n" +
 	"\x12RESULT_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tRESULT_OK\x10\x01\x12\x11\n" +
-	"\rRESULT_FAILED\x10\x022Y\n" +
+	"\rRESULT_FAILED\x10\x02\x12\x17\n" +
+	"\x13RESULT_INCONCLUSIVE\x10\x032Y\n" +
 	"\n" +
 	"Enrollment\x12K\n" +
 	"\x06Enroll\x12\x1f.catboat.agent.v1.EnrollRequest\x1a .catboat.agent.v1.EnrollResponse2\xd2\x03\n" +
@@ -5244,7 +5346,7 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 60)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 61)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(ProtocolVersion)(0),             // 0: catboat.agent.v1.ProtocolVersion
 	(DeploymentPhase)(0),             // 1: catboat.agent.v1.DeploymentPhase
@@ -5285,33 +5387,34 @@ var file_agent_v1_agent_proto_goTypes = []any{
 	(*CredentialChange)(nil),         // 36: catboat.agent.v1.CredentialChange
 	(*CloseConnections)(nil),         // 37: catboat.agent.v1.CloseConnections
 	(*ProbeConfig)(nil),              // 38: catboat.agent.v1.ProbeConfig
-	(*NodeProbe)(nil),                // 39: catboat.agent.v1.NodeProbe
-	(*RealityTargetProbe)(nil),       // 40: catboat.agent.v1.RealityTargetProbe
-	(*EngineSwitch)(nil),             // 41: catboat.agent.v1.EngineSwitch
-	(*PolicySnapshot)(nil),           // 42: catboat.agent.v1.PolicySnapshot
-	(*AgentUpgrade)(nil),             // 43: catboat.agent.v1.AgentUpgrade
-	(*AgentUpgradeConfirm)(nil),      // 44: catboat.agent.v1.AgentUpgradeConfirm
-	(*AgentUpgradeEvent)(nil),        // 45: catboat.agent.v1.AgentUpgradeEvent
-	(*ControlPlaneEndpoints)(nil),    // 46: catboat.agent.v1.ControlPlaneEndpoints
-	(*GenerateCertificateKey)(nil),   // 47: catboat.agent.v1.GenerateCertificateKey
-	(*CertificateKeyReady)(nil),      // 48: catboat.agent.v1.CertificateKeyReady
-	(*InstallCertificate)(nil),       // 49: catboat.agent.v1.InstallCertificate
-	(*ServedCertificates)(nil),       // 50: catboat.agent.v1.ServedCertificates
-	(*ServedCertificate)(nil),        // 51: catboat.agent.v1.ServedCertificate
-	(*FetchArtifactRequest)(nil),     // 52: catboat.agent.v1.FetchArtifactRequest
-	(*ArtifactChunk)(nil),            // 53: catboat.agent.v1.ArtifactChunk
-	(*UsageSnapshotBatch)(nil),       // 54: catboat.agent.v1.UsageSnapshotBatch
-	(*UsageSnapshot)(nil),            // 55: catboat.agent.v1.UsageSnapshot
-	(*UsageSource)(nil),              // 56: catboat.agent.v1.UsageSource
-	(*UsageAck)(nil),                 // 57: catboat.agent.v1.UsageAck
-	(*AgentAuditBatch)(nil),          // 58: catboat.agent.v1.AgentAuditBatch
-	(*AgentAuditEvent)(nil),          // 59: catboat.agent.v1.AgentAuditEvent
-	(*AuditAck)(nil),                 // 60: catboat.agent.v1.AuditAck
-	nil,                              // 61: catboat.agent.v1.ManagedUser.InboundCredentialsEntry
-	nil,                              // 62: catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
-	nil,                              // 63: catboat.agent.v1.CredentialChange.InboundCredentialsEntry
-	nil,                              // 64: catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
-	(*timestamppb.Timestamp)(nil),    // 65: google.protobuf.Timestamp
+	(*HostProbe)(nil),                // 39: catboat.agent.v1.HostProbe
+	(*NodeProbe)(nil),                // 40: catboat.agent.v1.NodeProbe
+	(*RealityTargetProbe)(nil),       // 41: catboat.agent.v1.RealityTargetProbe
+	(*EngineSwitch)(nil),             // 42: catboat.agent.v1.EngineSwitch
+	(*PolicySnapshot)(nil),           // 43: catboat.agent.v1.PolicySnapshot
+	(*AgentUpgrade)(nil),             // 44: catboat.agent.v1.AgentUpgrade
+	(*AgentUpgradeConfirm)(nil),      // 45: catboat.agent.v1.AgentUpgradeConfirm
+	(*AgentUpgradeEvent)(nil),        // 46: catboat.agent.v1.AgentUpgradeEvent
+	(*ControlPlaneEndpoints)(nil),    // 47: catboat.agent.v1.ControlPlaneEndpoints
+	(*GenerateCertificateKey)(nil),   // 48: catboat.agent.v1.GenerateCertificateKey
+	(*CertificateKeyReady)(nil),      // 49: catboat.agent.v1.CertificateKeyReady
+	(*InstallCertificate)(nil),       // 50: catboat.agent.v1.InstallCertificate
+	(*ServedCertificates)(nil),       // 51: catboat.agent.v1.ServedCertificates
+	(*ServedCertificate)(nil),        // 52: catboat.agent.v1.ServedCertificate
+	(*FetchArtifactRequest)(nil),     // 53: catboat.agent.v1.FetchArtifactRequest
+	(*ArtifactChunk)(nil),            // 54: catboat.agent.v1.ArtifactChunk
+	(*UsageSnapshotBatch)(nil),       // 55: catboat.agent.v1.UsageSnapshotBatch
+	(*UsageSnapshot)(nil),            // 56: catboat.agent.v1.UsageSnapshot
+	(*UsageSource)(nil),              // 57: catboat.agent.v1.UsageSource
+	(*UsageAck)(nil),                 // 58: catboat.agent.v1.UsageAck
+	(*AgentAuditBatch)(nil),          // 59: catboat.agent.v1.AgentAuditBatch
+	(*AgentAuditEvent)(nil),          // 60: catboat.agent.v1.AgentAuditEvent
+	(*AuditAck)(nil),                 // 61: catboat.agent.v1.AuditAck
+	nil,                              // 62: catboat.agent.v1.ManagedUser.InboundCredentialsEntry
+	nil,                              // 63: catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
+	nil,                              // 64: catboat.agent.v1.CredentialChange.InboundCredentialsEntry
+	nil,                              // 65: catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
+	(*timestamppb.Timestamp)(nil),    // 66: google.protobuf.Timestamp
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
 	9,  // 0: catboat.agent.v1.EnrollRequest.facts:type_name -> catboat.agent.v1.HostFacts
@@ -5322,9 +5425,9 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	19, // 5: catboat.agent.v1.AgentEnvelope.budgets:type_name -> catboat.agent.v1.BudgetStatus
 	21, // 6: catboat.agent.v1.AgentEnvelope.unsupported:type_name -> catboat.agent.v1.Unsupported
 	22, // 7: catboat.agent.v1.AgentEnvelope.engine_install:type_name -> catboat.agent.v1.EngineInstallEvent
-	48, // 8: catboat.agent.v1.AgentEnvelope.certificate_key:type_name -> catboat.agent.v1.CertificateKeyReady
-	50, // 9: catboat.agent.v1.AgentEnvelope.served_certificates:type_name -> catboat.agent.v1.ServedCertificates
-	45, // 10: catboat.agent.v1.AgentEnvelope.agent_upgrade:type_name -> catboat.agent.v1.AgentUpgradeEvent
+	49, // 8: catboat.agent.v1.AgentEnvelope.certificate_key:type_name -> catboat.agent.v1.CertificateKeyReady
+	51, // 9: catboat.agent.v1.AgentEnvelope.served_certificates:type_name -> catboat.agent.v1.ServedCertificates
+	46, // 10: catboat.agent.v1.AgentEnvelope.agent_upgrade:type_name -> catboat.agent.v1.AgentUpgradeEvent
 	24, // 11: catboat.agent.v1.ControllerEnvelope.prepare:type_name -> catboat.agent.v1.PrepareDeployment
 	30, // 12: catboat.agent.v1.ControllerEnvelope.activate:type_name -> catboat.agent.v1.ActivateDeployment
 	33, // 13: catboat.agent.v1.ControllerEnvelope.rollback:type_name -> catboat.agent.v1.RollbackDeployment
@@ -5332,77 +5435,78 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	36, // 15: catboat.agent.v1.ControllerEnvelope.credentials:type_name -> catboat.agent.v1.CredentialChange
 	37, // 16: catboat.agent.v1.ControllerEnvelope.close:type_name -> catboat.agent.v1.CloseConnections
 	38, // 17: catboat.agent.v1.ControllerEnvelope.probes:type_name -> catboat.agent.v1.ProbeConfig
-	41, // 18: catboat.agent.v1.ControllerEnvelope.engine_switch:type_name -> catboat.agent.v1.EngineSwitch
-	42, // 19: catboat.agent.v1.ControllerEnvelope.policy:type_name -> catboat.agent.v1.PolicySnapshot
+	42, // 18: catboat.agent.v1.ControllerEnvelope.engine_switch:type_name -> catboat.agent.v1.EngineSwitch
+	43, // 19: catboat.agent.v1.ControllerEnvelope.policy:type_name -> catboat.agent.v1.PolicySnapshot
 	31, // 20: catboat.agent.v1.ControllerEnvelope.verify:type_name -> catboat.agent.v1.VerifyDeployment
 	23, // 21: catboat.agent.v1.ControllerEnvelope.install_engine:type_name -> catboat.agent.v1.EngineInstall
 	32, // 22: catboat.agent.v1.ControllerEnvelope.commit:type_name -> catboat.agent.v1.CommitDeployment
 	29, // 23: catboat.agent.v1.ControllerEnvelope.sync_users:type_name -> catboat.agent.v1.UsersSync
 	12, // 24: catboat.agent.v1.ControllerEnvelope.heartbeat_ack:type_name -> catboat.agent.v1.HeartbeatAck
-	47, // 25: catboat.agent.v1.ControllerEnvelope.generate_certificate_key:type_name -> catboat.agent.v1.GenerateCertificateKey
-	49, // 26: catboat.agent.v1.ControllerEnvelope.install_certificate:type_name -> catboat.agent.v1.InstallCertificate
-	46, // 27: catboat.agent.v1.ControllerEnvelope.endpoints:type_name -> catboat.agent.v1.ControlPlaneEndpoints
-	43, // 28: catboat.agent.v1.ControllerEnvelope.upgrade_agent:type_name -> catboat.agent.v1.AgentUpgrade
-	44, // 29: catboat.agent.v1.ControllerEnvelope.confirm_agent_upgrade:type_name -> catboat.agent.v1.AgentUpgradeConfirm
-	65, // 30: catboat.agent.v1.HeartbeatAck.received_at:type_name -> google.protobuf.Timestamp
+	48, // 25: catboat.agent.v1.ControllerEnvelope.generate_certificate_key:type_name -> catboat.agent.v1.GenerateCertificateKey
+	50, // 26: catboat.agent.v1.ControllerEnvelope.install_certificate:type_name -> catboat.agent.v1.InstallCertificate
+	47, // 27: catboat.agent.v1.ControllerEnvelope.endpoints:type_name -> catboat.agent.v1.ControlPlaneEndpoints
+	44, // 28: catboat.agent.v1.ControllerEnvelope.upgrade_agent:type_name -> catboat.agent.v1.AgentUpgrade
+	45, // 29: catboat.agent.v1.ControllerEnvelope.confirm_agent_upgrade:type_name -> catboat.agent.v1.AgentUpgradeConfirm
+	66, // 30: catboat.agent.v1.HeartbeatAck.received_at:type_name -> google.protobuf.Timestamp
 	0,  // 31: catboat.agent.v1.Heartbeat.protocol_version:type_name -> catboat.agent.v1.ProtocolVersion
 	14, // 32: catboat.agent.v1.Heartbeat.engine:type_name -> catboat.agent.v1.EngineStatus
 	9,  // 33: catboat.agent.v1.Heartbeat.facts:type_name -> catboat.agent.v1.HostFacts
-	65, // 34: catboat.agent.v1.Heartbeat.sent_at:type_name -> google.protobuf.Timestamp
+	66, // 34: catboat.agent.v1.Heartbeat.sent_at:type_name -> google.protobuf.Timestamp
 	1,  // 35: catboat.agent.v1.DeploymentEvent.phase:type_name -> catboat.agent.v1.DeploymentPhase
 	2,  // 36: catboat.agent.v1.DeploymentEvent.result:type_name -> catboat.agent.v1.Result
 	18, // 37: catboat.agent.v1.DeploymentEvent.probes:type_name -> catboat.agent.v1.ProbeResult
 	2,  // 38: catboat.agent.v1.EnforcementAck.result:type_name -> catboat.agent.v1.Result
 	18, // 39: catboat.agent.v1.ProbeResults.results:type_name -> catboat.agent.v1.ProbeResult
 	2,  // 40: catboat.agent.v1.ProbeResult.result:type_name -> catboat.agent.v1.Result
-	65, // 41: catboat.agent.v1.ProbeResult.checked_at:type_name -> google.protobuf.Timestamp
+	66, // 41: catboat.agent.v1.ProbeResult.checked_at:type_name -> google.protobuf.Timestamp
 	20, // 42: catboat.agent.v1.BudgetStatus.budgets:type_name -> catboat.agent.v1.BudgetUse
 	2,  // 43: catboat.agent.v1.EngineInstallEvent.result:type_name -> catboat.agent.v1.Result
 	26, // 44: catboat.agent.v1.PrepareDeployment.managed_inbounds:type_name -> catboat.agent.v1.ManagedInbound
 	28, // 45: catboat.agent.v1.PrepareDeployment.path_checks:type_name -> catboat.agent.v1.PathCheck
 	25, // 46: catboat.agent.v1.PrepareDeployment.fallback_guards:type_name -> catboat.agent.v1.FallbackGuard
 	27, // 47: catboat.agent.v1.ManagedInbound.users:type_name -> catboat.agent.v1.ManagedUser
-	65, // 48: catboat.agent.v1.ManagedUser.expires_at:type_name -> google.protobuf.Timestamp
-	61, // 49: catboat.agent.v1.ManagedUser.inbound_credentials:type_name -> catboat.agent.v1.ManagedUser.InboundCredentialsEntry
+	66, // 48: catboat.agent.v1.ManagedUser.expires_at:type_name -> google.protobuf.Timestamp
+	62, // 49: catboat.agent.v1.ManagedUser.inbound_credentials:type_name -> catboat.agent.v1.ManagedUser.InboundCredentialsEntry
 	26, // 50: catboat.agent.v1.UsersSync.inbounds:type_name -> catboat.agent.v1.ManagedInbound
 	35, // 51: catboat.agent.v1.QuotaBudgetUpdate.budgets:type_name -> catboat.agent.v1.QuotaBudget
-	65, // 52: catboat.agent.v1.QuotaBudget.valid_from:type_name -> google.protobuf.Timestamp
-	65, // 53: catboat.agent.v1.QuotaBudget.valid_until:type_name -> google.protobuf.Timestamp
-	62, // 54: catboat.agent.v1.QuotaBudget.charge_factor_milli:type_name -> catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
+	66, // 52: catboat.agent.v1.QuotaBudget.valid_from:type_name -> google.protobuf.Timestamp
+	66, // 53: catboat.agent.v1.QuotaBudget.valid_until:type_name -> google.protobuf.Timestamp
+	63, // 54: catboat.agent.v1.QuotaBudget.charge_factor_milli:type_name -> catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
 	35, // 55: catboat.agent.v1.QuotaBudget.next_period:type_name -> catboat.agent.v1.QuotaBudget
 	3,  // 56: catboat.agent.v1.CredentialChange.action:type_name -> catboat.agent.v1.CredentialChange.Action
-	63, // 57: catboat.agent.v1.CredentialChange.inbound_credentials:type_name -> catboat.agent.v1.CredentialChange.InboundCredentialsEntry
-	39, // 58: catboat.agent.v1.ProbeConfig.nodes:type_name -> catboat.agent.v1.NodeProbe
-	40, // 59: catboat.agent.v1.ProbeConfig.reality_targets:type_name -> catboat.agent.v1.RealityTargetProbe
-	64, // 60: catboat.agent.v1.PolicySnapshot.charge_factor_milli:type_name -> catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
-	4,  // 61: catboat.agent.v1.AgentUpgradeEvent.stage:type_name -> catboat.agent.v1.AgentUpgradeEvent.Stage
-	2,  // 62: catboat.agent.v1.CertificateKeyReady.result:type_name -> catboat.agent.v1.Result
-	65, // 63: catboat.agent.v1.InstallCertificate.not_after:type_name -> google.protobuf.Timestamp
-	51, // 64: catboat.agent.v1.ServedCertificates.items:type_name -> catboat.agent.v1.ServedCertificate
-	65, // 65: catboat.agent.v1.ServedCertificate.not_after:type_name -> google.protobuf.Timestamp
-	55, // 66: catboat.agent.v1.UsageSnapshotBatch.snapshots:type_name -> catboat.agent.v1.UsageSnapshot
-	56, // 67: catboat.agent.v1.UsageSnapshot.source:type_name -> catboat.agent.v1.UsageSource
-	65, // 68: catboat.agent.v1.UsageSnapshot.interval_end:type_name -> google.protobuf.Timestamp
-	65, // 69: catboat.agent.v1.UsageSource.started_at:type_name -> google.protobuf.Timestamp
-	59, // 70: catboat.agent.v1.AgentAuditBatch.events:type_name -> catboat.agent.v1.AgentAuditEvent
-	65, // 71: catboat.agent.v1.AgentAuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	5,  // 72: catboat.agent.v1.Enrollment.Enroll:input_type -> catboat.agent.v1.EnrollRequest
-	10, // 73: catboat.agent.v1.AgentControl.Connect:input_type -> catboat.agent.v1.AgentEnvelope
-	52, // 74: catboat.agent.v1.AgentControl.FetchArtifact:input_type -> catboat.agent.v1.FetchArtifactRequest
-	7,  // 75: catboat.agent.v1.AgentControl.RenewCertificate:input_type -> catboat.agent.v1.RenewCertificateRequest
-	54, // 76: catboat.agent.v1.AgentControl.ReportUsage:input_type -> catboat.agent.v1.UsageSnapshotBatch
-	58, // 77: catboat.agent.v1.AgentControl.ReportAudit:input_type -> catboat.agent.v1.AgentAuditBatch
-	6,  // 78: catboat.agent.v1.Enrollment.Enroll:output_type -> catboat.agent.v1.EnrollResponse
-	11, // 79: catboat.agent.v1.AgentControl.Connect:output_type -> catboat.agent.v1.ControllerEnvelope
-	53, // 80: catboat.agent.v1.AgentControl.FetchArtifact:output_type -> catboat.agent.v1.ArtifactChunk
-	8,  // 81: catboat.agent.v1.AgentControl.RenewCertificate:output_type -> catboat.agent.v1.RenewCertificateResponse
-	57, // 82: catboat.agent.v1.AgentControl.ReportUsage:output_type -> catboat.agent.v1.UsageAck
-	60, // 83: catboat.agent.v1.AgentControl.ReportAudit:output_type -> catboat.agent.v1.AuditAck
-	78, // [78:84] is the sub-list for method output_type
-	72, // [72:78] is the sub-list for method input_type
-	72, // [72:72] is the sub-list for extension type_name
-	72, // [72:72] is the sub-list for extension extendee
-	0,  // [0:72] is the sub-list for field type_name
+	64, // 57: catboat.agent.v1.CredentialChange.inbound_credentials:type_name -> catboat.agent.v1.CredentialChange.InboundCredentialsEntry
+	40, // 58: catboat.agent.v1.ProbeConfig.nodes:type_name -> catboat.agent.v1.NodeProbe
+	41, // 59: catboat.agent.v1.ProbeConfig.reality_targets:type_name -> catboat.agent.v1.RealityTargetProbe
+	39, // 60: catboat.agent.v1.ProbeConfig.host:type_name -> catboat.agent.v1.HostProbe
+	65, // 61: catboat.agent.v1.PolicySnapshot.charge_factor_milli:type_name -> catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
+	4,  // 62: catboat.agent.v1.AgentUpgradeEvent.stage:type_name -> catboat.agent.v1.AgentUpgradeEvent.Stage
+	2,  // 63: catboat.agent.v1.CertificateKeyReady.result:type_name -> catboat.agent.v1.Result
+	66, // 64: catboat.agent.v1.InstallCertificate.not_after:type_name -> google.protobuf.Timestamp
+	52, // 65: catboat.agent.v1.ServedCertificates.items:type_name -> catboat.agent.v1.ServedCertificate
+	66, // 66: catboat.agent.v1.ServedCertificate.not_after:type_name -> google.protobuf.Timestamp
+	56, // 67: catboat.agent.v1.UsageSnapshotBatch.snapshots:type_name -> catboat.agent.v1.UsageSnapshot
+	57, // 68: catboat.agent.v1.UsageSnapshot.source:type_name -> catboat.agent.v1.UsageSource
+	66, // 69: catboat.agent.v1.UsageSnapshot.interval_end:type_name -> google.protobuf.Timestamp
+	66, // 70: catboat.agent.v1.UsageSource.started_at:type_name -> google.protobuf.Timestamp
+	60, // 71: catboat.agent.v1.AgentAuditBatch.events:type_name -> catboat.agent.v1.AgentAuditEvent
+	66, // 72: catboat.agent.v1.AgentAuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	5,  // 73: catboat.agent.v1.Enrollment.Enroll:input_type -> catboat.agent.v1.EnrollRequest
+	10, // 74: catboat.agent.v1.AgentControl.Connect:input_type -> catboat.agent.v1.AgentEnvelope
+	53, // 75: catboat.agent.v1.AgentControl.FetchArtifact:input_type -> catboat.agent.v1.FetchArtifactRequest
+	7,  // 76: catboat.agent.v1.AgentControl.RenewCertificate:input_type -> catboat.agent.v1.RenewCertificateRequest
+	55, // 77: catboat.agent.v1.AgentControl.ReportUsage:input_type -> catboat.agent.v1.UsageSnapshotBatch
+	59, // 78: catboat.agent.v1.AgentControl.ReportAudit:input_type -> catboat.agent.v1.AgentAuditBatch
+	6,  // 79: catboat.agent.v1.Enrollment.Enroll:output_type -> catboat.agent.v1.EnrollResponse
+	11, // 80: catboat.agent.v1.AgentControl.Connect:output_type -> catboat.agent.v1.ControllerEnvelope
+	54, // 81: catboat.agent.v1.AgentControl.FetchArtifact:output_type -> catboat.agent.v1.ArtifactChunk
+	8,  // 82: catboat.agent.v1.AgentControl.RenewCertificate:output_type -> catboat.agent.v1.RenewCertificateResponse
+	58, // 83: catboat.agent.v1.AgentControl.ReportUsage:output_type -> catboat.agent.v1.UsageAck
+	61, // 84: catboat.agent.v1.AgentControl.ReportAudit:output_type -> catboat.agent.v1.AuditAck
+	79, // [79:85] is the sub-list for method output_type
+	73, // [73:79] is the sub-list for method input_type
+	73, // [73:73] is the sub-list for extension type_name
+	73, // [73:73] is the sub-list for extension extendee
+	0,  // [0:73] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -5449,7 +5553,7 @@ func file_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   60,
+			NumMessages:   61,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

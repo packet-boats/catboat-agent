@@ -173,6 +173,7 @@ enum Result {
   RESULT_UNSPECIFIED = 0;
   RESULT_OK = 1;
   RESULT_FAILED = 2;
+  RESULT_INCONCLUSIVE = 3;                   // a probe that couldn't tell, such as one whose echo endpoint didn't answer
 }
 
 message DeploymentEvent {
@@ -382,6 +383,28 @@ message CloseConnections {
 message ProbeConfig {
   repeated NodeProbe nodes = 1;
   repeated RealityTargetProbe reality_targets = 2;
+  HostProbe host = 3;                        // sent to Agents that list "host_probes"
+}
+
+// HostProbe asks the Agent what its own Host reaches when it is a route's
+// exit and sends traffic to destinations itself. The Agent answers with one
+// ProbeResult per property, each with target_id host_id:
+//   udp_outbound  a datagram reaches the UDP echo endpoint at
+//                 udp_echo_address and its answer comes back; value is the
+//                 source address the echo saw. RESULT_INCONCLUSIVE when no
+//                 answer came, which may be the control plane's firewall.
+//   ipv6_egress   echo_url answers over IPv6; value is the source address it
+//                 saw. RESULT_FAILED when the Host has no global IPv6
+//                 address, RESULT_INCONCLUSIVE when it has one but the echo
+//                 endpoint can't be reached over IPv6.
+// The UDP echo request is "CBU1", udp_token and padding to 128 bytes; the
+// answer is "CBU1", the token and the source address as "ip:port", and is
+// never longer than the request.
+message HostProbe {
+  string host_id = 1;
+  string echo_url = 2;
+  string udp_echo_address = 3;               // host:port
+  bytes udp_token = 4;
 }
 
 // NodeProbe asks the Host that will dial an external Node to probe it.

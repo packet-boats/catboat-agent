@@ -7,7 +7,8 @@ Packet Boats' patches), from a signed manifest, and applies configurations
 with an atomic switch and last-known-good rollback. It adds subscriber users
 to the engine's `managed` inbounds over the local SSM API, each with the
 credential its inbound's protocol takes, and probes external Nodes and routes
-from the Host that dials them.
+from the Host that dials them, and its own Host's UDP and IPv6 reach for
+routes that leave from it.
 
 Licensed under Apache-2.0. Contributions need a DCO sign-off; see the
 `packet-boats/.github` repository for the contribution guide.
@@ -121,7 +122,7 @@ engine unit, and testing Alpine for every release are planned.
 | `internal/engine/singbox` | install, check, run, switch, roll back; SSM and API Service clients |
 | `internal/control` | the control stream and command handling |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
-| `internal/probe` | SOCKS5 and path probes against the echo endpoint |
+| `internal/probe` | SOCKS5, path, REALITY site and exit (UDP and IPv6) probes |
 | `packaging` | the Agent's systemd unit and OpenRC service, also as Go strings for the control plane's install script |
 | `test/distros` | the driver tests and install steps on several distributions, and on Alpine |
 

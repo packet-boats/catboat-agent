@@ -81,6 +81,12 @@ func EchoVia(ctx context.Context, socksAddr, user, pass, echoURL string, ca *x50
 	if err != nil {
 		return "", err
 	}
+	return fetchEcho(ctx, dialer.(proxy.ContextDialer).DialContext, echoURL, ca)
+}
+
+// fetchEcho fetches the echo endpoint over connections from dial and returns
+// the IP address the control plane saw.
+func fetchEcho(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error), echoURL string, ca *x509.Certificate) (string, error) {
 	u, err := url.Parse(echoURL)
 	if err != nil {
 		return "", err
@@ -90,9 +96,7 @@ func EchoVia(ctx context.Context, socksAddr, user, pass, echoURL string, ca *x50
 		pool.AddCert(ca)
 	}
 	tr := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return dialer.(proxy.ContextDialer).DialContext(ctx, network, addr)
-		},
+		DialContext:       dial,
 		TLSClientConfig:   &tls.Config{RootCAs: pool, ServerName: u.Hostname(), MinVersion: tls.VersionTLS12},
 		DisableKeepAlives: true,
 	}

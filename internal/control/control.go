@@ -47,7 +47,7 @@ var HeartbeatInterval = 15 * time.Second
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints",
-	"reality_targets", "fallback_guards"}
+	"reality_targets", "fallback_guards", "host_probes"}
 
 type Agent struct {
 	StateDir      string
@@ -809,6 +809,9 @@ func (a *Agent) credentials(ctx context.Context, c *agentv1.CredentialChange) *a
 
 func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1.AgentEnvelope {
 	results := a.realityProbes(ctx, p.RealityTargets)
+	if p.Host != nil {
+		results = append(results, a.hostProbes(ctx, p.Host)...)
+	}
 	for _, n := range p.Nodes {
 		if n.Kind != "socks" {
 			results = append(results, &agentv1.ProbeResult{TargetId: n.NodeId, Property: "tcp_connect", Result: agentv1.Result_RESULT_FAILED, ErrorDetail: "probe kind not supported: " + n.Kind, CheckedAt: timestamppb.Now()})
@@ -828,6 +831,28 @@ func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1
 		}
 	}
 	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Probes{Probes: &agentv1.ProbeResults{Results: results}}}
+}
+
+// hostProbes checks what this Host reaches as a route's exit: UDP to the
+// echo endpoint, from the source address the engine dials from, and the
+// echo endpoint over IPv6.
+func (a *Agent) hostProbes(ctx context.Context, p *agentv1.HostProbe) []*agentv1.ProbeResult {
+	var results []*agentv1.ProbeResult
+	add := func(prop string, r probe.Reach) {
+		res := result(p.HostId, prop, r.Err, r.Value, timestamppb.Now(), 0)
+		if r.Err != nil && r.Inconclusive {
+			res.Result = agentv1.Result_RESULT_INCONCLUSIVE
+		}
+		results = append(results, res)
+	}
+	if p.UdpEchoAddress != "" {
+		add("udp_outbound", probe.UDPOutbound(ctx, p.UdpEchoAddress, p.UdpToken, a.SourceAddress))
+	}
+	if p.EchoUrl != "" {
+		add("ipv6_egress", probe.IPv6Egress(ctx, p.EchoUrl, a.ca, nil))
+	}
+	a.Log.Info("checked this Host's reach as an exit", "results", len(results))
+	return results
 }
 
 // realityProbes checks the sites of VLESS + REALITY entries, a few at a
