@@ -168,9 +168,14 @@ func main() {
 		if err := a.Run(ctx); errors.Is(err, control.ErrDecommissioned) {
 			log.Warn("this Host was removed from Catboat and the Agent does not start again; run catboat-agent uninstall as root to remove it")
 			// A service manager would start the Agent again as soon as
-			// it exits, so it stops the service and waits to be stopped.
+			// it exits, so it stops the service and waits to be stopped,
+			// for a minute at most.
 			if stopService(log) {
-				<-ctx.Done()
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Minute):
+					log.Warn("the service did not stop the Agent; exiting")
+				}
 			}
 			return
 		} else if err != nil {
@@ -239,13 +244,21 @@ func run(name string, args ...string) error {
 }
 
 // stopService stops and disables the service that runs the Agent, without
-// waiting for it, and reports whether one does: systemd's unit, or OpenRC's
-// supervise-daemon. Run by hand, the Agent just exits.
+// waiting for it, and reports whether it asked one to: systemd's unit, or
+// OpenRC's supervise-daemon. Run any other way, or when the service can't
+// be stopped, the Agent just exits.
 func stopService(log *slog.Logger) bool {
 	switch {
-	case os.Getenv("INVOCATION_ID") != "":
-		if err := run("systemctl", "disable", "--now", "--no-block", ownUnit()); err != nil {
-			log.Error("could not stop and disable the Agent's unit; do it by hand", "err", err)
+	// Anything a unit starts inherits INVOCATION_ID, such as a CI runner's
+	// jobs, so the Agent must also have been started by systemd itself.
+	case os.Getenv("INVOCATION_ID") != "" && parentIs("systemd"):
+		unit := ownUnit()
+		if unit == "" {
+			return false
+		}
+		if err := run("systemctl", "disable", "--now", "--no-block", unit); err != nil {
+			log.Error("could not stop and disable the Agent's unit; do it by hand", "unit", unit, "err", err)
+			return false
 		}
 		return true
 	case facts.InitSystem() == "openrc" && parentIs("supervise-daemon"):
@@ -259,21 +272,32 @@ func stopService(log *slog.Logger) bool {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if err := cmd.Start(); err != nil {
 			log.Error("could not stop the Agent's service; stop it by hand", "service", svc, "err", err)
+			return false
 		}
 		return true
 	}
 	return false
 }
 
-// ownUnit is the systemd unit that runs this process, from its cgroup.
+// ownUnit is the systemd service that runs this process, from its cgroup:
+// the unified hierarchy, or systemd's own one under cgroup v1. It is ""
+// when the process is in no service.
 func ownUnit() string {
 	b, _ := os.ReadFile("/proc/self/cgroup")
-	for _, line := range strings.Split(string(b), "\n") {
-		if p, ok := strings.CutPrefix(line, "0::"); ok && strings.HasSuffix(p, ".service") {
-			return path.Base(p)
+	return unitFromCgroup(string(b))
+}
+
+func unitFromCgroup(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 || !((parts[0] == "0" && parts[1] == "") || parts[1] == "name=systemd") {
+			continue
+		}
+		if u := path.Base(parts[2]); strings.HasSuffix(u, ".service") {
+			return u
 		}
 	}
-	return "catboat-agent.service"
+	return ""
 }
 
 func parentIs(name string) bool {

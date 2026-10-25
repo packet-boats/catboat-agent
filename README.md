@@ -107,7 +107,8 @@ the Agent is connected, Catboat asks it to stop the engine, report the usage
 it still holds, and delete what Catboat put on the Host: everything in the
 state directory, which is the engines, configurations, certificates and
 keys, queues, and the Agent's own key and enrollment. The Agent then
-disables its service and stops. If it is offline, it does the same when it
+disables its service and stops; one started some other way, such as by
+hand, just stops. If it is offline, it does the same when it
 next connects and Catboat refuses it as removed; the usage it held is then
 lost. The Agent leaves the file `decommissioned` in the state directory and
 does not start again.
