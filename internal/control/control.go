@@ -35,6 +35,7 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/enroll"
 	"github.com/packet-boats/catboat-agent/internal/facts"
 	"github.com/packet-boats/catboat-agent/internal/identity"
+	"github.com/packet-boats/catboat-agent/internal/latency"
 	"github.com/packet-boats/catboat-agent/internal/probe"
 	"github.com/packet-boats/catboat-agent/internal/state"
 	"github.com/packet-boats/catboat-agent/internal/usage"
@@ -47,7 +48,7 @@ var HeartbeatInterval = 15 * time.Second
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints",
-	"reality_targets", "fallback_guards", "host_probes"}
+	"reality_targets", "fallback_guards", "host_probes", "latency"}
 
 type Agent struct {
 	StateDir      string
@@ -86,6 +87,7 @@ type Agent struct {
 	reconnect atomic.Bool
 	probeMu   sync.Mutex
 	probing   map[string]bool // operation IDs of probe requests running now
+	latency   *latency.Responder
 }
 
 var errRenewed = errors.New("certificate renewed")
@@ -108,6 +110,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	a.audit = &auditlog.Log{Dir: a.StateDir, Log: a.Log}
+	a.latency = &latency.Responder{Log: a.Log, Source: a.SourceAddress}
+	defer a.latency.Close()
 	a.usage = &usage.Service{StateDir: a.StateDir, Log: a.Log, Audit: a.audit, Interfaces: a.MeterInterfaces, Chaos: a.ChaosUsage}
 	a.driver = &singbox.Driver{StateDir: a.StateDir, Log: a.Log, Hooks: a.usage, User: a.EngineUser}
 	if a.EngineSystemd {
@@ -596,6 +600,12 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 	case *agentv1.ControllerEnvelope_Endpoints:
 		a.setEndpoints(b.Endpoints)
 		return nil
+	case *agentv1.ControllerEnvelope_LatencyResponder:
+		m := b.LatencyResponder
+		if err := a.latency.Configure(m.Port, m.Allow, m.Token); err != nil {
+			a.Log.Warn("can't answer latency checks", "port", m.Port, "err", err)
+		}
+		return nil
 	case *agentv1.ControllerEnvelope_GenerateCertificateKey:
 		if !b.GenerateCertificateKey.SelfSigned {
 			return unsupported(msg) // keys for a CSR come with ACME certificates
@@ -830,7 +840,50 @@ func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1
 			)
 		}
 	}
-	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Probes{Probes: &agentv1.ProbeResults{Results: results}}}
+	out := &agentv1.ProbeResults{Results: results}
+	if p.Latency != nil {
+		out.Latency = a.latencyProbes(ctx, p.Latency.Targets)
+		port, on, err := a.latency.Status()
+		out.LatencyResponder = &agentv1.LatencyResponderStatus{Port: port, Listening: on}
+		if err != nil {
+			out.LatencyResponder.ErrorDetail = err.Error()
+		}
+	}
+	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_Probes{Probes: out}}
+}
+
+// latencyProbes times the round trips to other Hosts and to Nodes, a few
+// at a time, from the source address as the engine dials them.
+func (a *Agent) latencyProbes(ctx context.Context, targets []*agentv1.LatencyTarget) []*agentv1.LatencyResult {
+	out := make([]*agentv1.LatencyResult, len(targets))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			r := latency.Measure(ctx, latency.Target{Kind: t.Kind, Address: t.Address, Token: t.Token, Username: t.Username, Password: t.Password,
+				TCPSamples: int(min(t.TcpSamples, 50)), UDPSamples: int(min(t.UdpSamples, 100))}, a.SourceAddress)
+			res := &agentv1.LatencyResult{TargetId: t.TargetId, Result: agentv1.Result_RESULT_OK, Family: r.Family,
+				RttP50Us: r.Percentile(.5).Microseconds(), RttP95Us: r.Percentile(.95).Microseconds(),
+				TcpSent: uint32(r.TCPSent), TcpOk: uint32(len(r.RTTs)), UdpSent: uint32(r.UDPSent), UdpReceived: uint32(r.UDPReceived),
+				HandshakeUs: r.Handshake.Microseconds(), CheckedAt: timestamppb.Now()}
+			if len(r.RTTs) > 0 {
+				res.RttMinUs = r.RTTs[0].Microseconds()
+			}
+			if r.Err != nil {
+				res.ErrorDetail = r.Err.Error()
+				if len(r.RTTs) == 0 {
+					res.Result = agentv1.Result_RESULT_FAILED
+				}
+			}
+			out[i] = res
+		}()
+	}
+	wg.Wait()
+	return out
 }
 
 // hostProbes checks what this Host reaches as a route's exit: UDP to the

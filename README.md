@@ -8,7 +8,9 @@ with an atomic switch and last-known-good rollback. It adds subscriber users
 to the engine's `managed` inbounds over the local SSM API, each with the
 credential its inbound's protocol takes, and probes external Nodes and routes
 from the Host that dials them, and its own Host's UDP and IPv6 reach for
-routes that leave from it.
+routes that leave from it. It also times round trips to the tenant's other
+Hosts and to external Nodes, for the latency Route Studio shows, and answers
+the other Hosts' checks.
 
 Licensed under Apache-2.0. Contributions need a DCO sign-off; see the
 `packet-boats/.github` repository for the contribution guide.
@@ -113,6 +115,26 @@ OpenRC install steps above in an Alpine container as a smoke test. Running
 the engine as an OpenRC service of its own, with the same limits as the
 engine unit, and testing Alpine for every release are planned.
 
+## Latency checks
+
+The control plane tells the Agent which port to answer latency checks on
+(19100 unless the control plane is set otherwise) and which addresses may
+check: those of the tenant's other Hosts. The Agent listens on that port,
+TCP and UDP, on the source address when one is set and on every address
+otherwise. It closes each TCP connection as soon as it is accepted, so the
+other Host times only the handshake, and sends back each UDP check from an
+allowed address unchanged, never longer, so it can't amplify traffic.
+Anything else is ignored. Allow the port, TCP and UDP, between your Hosts in
+any firewall in front of them; nothing else needs it.
+
+Every five minutes the control plane asks each Agent to time 10 TCP
+handshakes to every other Host and to send 20 UDP checks, and every 30
+minutes to time 3 TCP handshakes, each with the SOCKS5 greeting, to every
+external Node. Only the Host that dials a Node is given its username and
+password, and adds the authentication; the others offer no authentication,
+and the Node's refusal still times the greeting. No CONNECT is sent to a
+Node.
+
 ## Layout
 
 | Path | What |
@@ -123,6 +145,7 @@ engine unit, and testing Alpine for every release are planned.
 | `internal/control` | the control stream and command handling |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
 | `internal/probe` | SOCKS5, path, REALITY site and exit (UDP and IPv6) probes |
+| `internal/latency` | the latency responder and the round trips to Hosts and Nodes |
 | `packaging` | the Agent's systemd unit and OpenRC service, also as Go strings for the control plane's install script |
 | `test/distros` | the driver tests and install steps on several distributions, and on Alpine |
 

@@ -9,7 +9,9 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"log/slog"
+	"net"
 	"slices"
+	"strconv"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -18,6 +20,7 @@ import (
 	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
 	"github.com/packet-boats/catboat-agent/internal/auditlog"
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
+	"github.com/packet-boats/catboat-agent/internal/latency"
 	"github.com/packet-boats/catboat-agent/internal/state"
 )
 
@@ -169,5 +172,42 @@ func TestGenerateCertificateKey(t *testing.T) {
 	// Keys for a CSR come with ACME certificates, which this Agent does not do yet.
 	if u := gen(&agentv1.GenerateCertificateKey{CertificateId: id}).GetUnsupported(); u.GetFieldNumber() != 24 {
 		t.Errorf("a CSR request: %v, want unsupported field 24", u)
+	}
+}
+
+// The control plane tells the Agent where to answer latency checks, then
+// asks it to measure; the results carry what the responder says of itself.
+func TestLatency(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := uint32(l.Addr().(*net.TCPAddr).Port)
+	l.Close()
+	a := &Agent{Log: slog.New(slog.DiscardHandler), SourceAddress: "127.0.0.1"}
+	a.latency = &latency.Responder{Log: a.Log, Source: a.SourceAddress}
+	defer a.latency.Close()
+	ctx := context.Background()
+	if reply := a.dispatch(ctx, &agentv1.ControllerEnvelope{OperationId: "op1", Body: &agentv1.ControllerEnvelope_LatencyResponder{
+		LatencyResponder: &agentv1.LatencyResponder{Port: port, Allow: []string{"127.0.0.1"}, Token: []byte("tok")}}}); reply != nil {
+		t.Fatalf("the responder's settings get no reply: %v", reply)
+	}
+	target := &agentv1.LatencyTarget{TargetId: "h2", Kind: "host", Address: net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), Token: []byte("tok"), TcpSamples: 3, UdpSamples: 5}
+	gone := &agentv1.LatencyTarget{TargetId: "h3", Kind: "host", Address: "127.0.0.1:1", TcpSamples: 2}
+	reply := a.dispatch(ctx, &agentv1.ControllerEnvelope{OperationId: "op2", Body: &agentv1.ControllerEnvelope_Probes{
+		Probes: &agentv1.ProbeConfig{Latency: &agentv1.LatencyProbe{Targets: []*agentv1.LatencyTarget{target, gone}}}}})
+	p := reply.GetProbes()
+	if len(p.GetLatency()) != 2 {
+		t.Fatalf("results: %v", p)
+	}
+	ok, refused := p.Latency[0], p.Latency[1]
+	if ok.TargetId != "h2" || ok.Result != agentv1.Result_RESULT_OK || ok.TcpOk != 3 || ok.UdpReceived != 5 || ok.RttP50Us <= 0 || ok.Family != "ipv4" {
+		t.Errorf("a Host that answers: %v", ok)
+	}
+	if refused.TargetId != "h3" || refused.Result != agentv1.Result_RESULT_FAILED || refused.ErrorDetail == "" || refused.TcpOk != 0 {
+		t.Errorf("nothing listening: %v", refused)
+	}
+	if r := p.GetLatencyResponder(); r.GetPort() != port || !r.GetListening() || r.GetErrorDetail() != "" {
+		t.Errorf("responder: %v", r)
 	}
 }
