@@ -49,7 +49,7 @@ var HeartbeatInterval = 15 * time.Second
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints",
-	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system"}
+	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission"}
 
 type Agent struct {
 	StateDir      string
@@ -90,11 +90,23 @@ type Agent struct {
 	probeMu   sync.Mutex
 	probing   map[string]bool // operation IDs of probe requests running now
 	latency   *latency.Responder
+	// removed is set once the Host was removed and the Agent cleaned up;
+	// done closes once the answer is sent, and the Agent stops.
+	removed  atomic.Bool
+	done     chan struct{}
+	doneOnce sync.Once
 }
 
 var errRenewed = errors.New("certificate renewed")
 
 func (a *Agent) Run(ctx context.Context) error {
+	if Decommissioned(a.StateDir) {
+		return ErrDecommissioned
+	}
+	// What runs for the Agent stops with it.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	a.done = make(chan struct{})
 	a.dir = &state.Dir{Path: a.StateDir}
 	a.ids = identity.Store{Dir: a.StateDir}
 	enr, err := a.dir.LoadEnrollment()
@@ -151,8 +163,15 @@ func (a *Agent) Run(ctx context.Context) error {
 		server := servers[next%len(servers)]
 		start := time.Now()
 		err := a.session(ctx, server)
+		if a.removed.Load() {
+			return ErrDecommissioned
+		}
 		if ctx.Err() != nil {
 			return nil
+		}
+		if refusedAsRemoved(err) {
+			a.cleanupRefused()
+			return ErrDecommissioned
 		}
 		if errors.Is(err, errRenewed) {
 			// Not a failure: reconnect at once with the new certificate.
@@ -257,6 +276,13 @@ func (a *Agent) session(ctx context.Context, server string) error {
 
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	go func() {
+		select {
+		case <-a.done: // the Host was removed
+			cancel()
+		case <-sctx.Done():
+		}
+	}()
 	stream, err := client.Connect(sctx)
 	if err != nil {
 		return err
@@ -267,6 +293,10 @@ func (a *Agent) session(ctx context.Context, server string) error {
 	a.Log.Info("connected to control plane", "server", server)
 
 	if err := a.heartbeat(); err != nil {
+		// The stream's status says why, such as a Host that was removed.
+		if _, rerr := stream.Recv(); rerr != nil && !errors.Is(rerr, io.EOF) {
+			return rerr
+		}
 		return err
 	}
 	go a.report(sctx, "usage", func() error { return a.usage.Report(sctx, client) })
@@ -415,6 +445,15 @@ func (a *Agent) send(env *agentv1.AgentEnvelope) error {
 	return a.stream.Send(env)
 }
 
+// closeSend ends the control stream from the Agent's side.
+func (a *Agent) closeSend() {
+	a.sendMu.Lock()
+	defer a.sendMu.Unlock()
+	if a.stream != nil {
+		a.stream.CloseSend()
+	}
+}
+
 // engineMode is how the engine runs, as the Host's facts report it.
 func (a *Agent) engineMode() string {
 	if a.EngineSystemd {
@@ -468,6 +507,13 @@ func (a *Agent) worker(ctx context.Context) {
 			reply.OperationId = msg.OperationId
 			if err := a.send(reply); err != nil {
 				a.Log.Warn("could not send result; it is kept for the resend", "operation", msg.OperationId, "err", err)
+			}
+			if a.removed.Load() {
+				// Nothing else runs. Ending the stream from this side lets
+				// the control plane read the answer before the stream goes.
+				a.closeSend()
+				time.AfterFunc(5*time.Second, func() { a.doneOnce.Do(func() { close(a.done) }) })
+				return
 			}
 		}
 	}
@@ -618,6 +664,8 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 			return unsupported(msg) // keys for a CSR come with ACME certificates
 		}
 		return a.selfSigned(b.GenerateCertificateKey)
+	case *agentv1.ControllerEnvelope_Decommission:
+		return a.decommission(ctx, b.Decommission)
 	case *agentv1.ControllerEnvelope_Close:
 		start := time.Now()
 		n, err := a.usage.Close(ctx, b.Close.CredentialIds, b.Close.ConnectionIds)

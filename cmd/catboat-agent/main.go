@@ -7,7 +7,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -15,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"os/user"
+	"path"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +28,7 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 	"github.com/packet-boats/catboat-agent/internal/enroll"
 	"github.com/packet-boats/catboat-agent/internal/facts"
+	"github.com/packet-boats/catboat-agent/internal/uninstall"
 	"github.com/packet-boats/catboat-agent/internal/usage"
 	"github.com/packet-boats/catboat-agent/manifest"
 )
@@ -161,8 +165,31 @@ func main() {
 		if *meter != "" {
 			a.MeterInterfaces = strings.Split(*meter, ",")
 		}
-		if err := a.Run(ctx); err != nil {
+		if err := a.Run(ctx); errors.Is(err, control.ErrDecommissioned) {
+			log.Warn("this Host was removed from Catboat and the Agent does not start again; run catboat-agent uninstall as root to remove it")
+			// A service manager would start the Agent again as soon as
+			// it exits, so it stops the service and waits to be stopped.
+			if stopService(log) {
+				<-ctx.Done()
+			}
+			return
+		} else if err != nil {
 			log.Error("agent stopped", "err", err)
+			os.Exit(1)
+		}
+	case "uninstall":
+		fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
+		dir := fs.String("state-dir", defaultStateDir, "state directory")
+		force := fs.Bool("force", false, "remove the Agent from a Host that is still in Catboat; Catboat then sees it offline")
+		fs.Parse(os.Args[2:])
+		if os.Geteuid() != 0 {
+			fmt.Fprintln(os.Stderr, "uninstall must run as root")
+			os.Exit(2)
+		}
+		err := uninstall.Run(uninstall.Options{StateDir: *dir, Marker: control.Marker, EngineUser: defaultEngineUser, Force: *force,
+			Init: facts.InitSystem(), Out: os.Stdout, Run: run})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 	case "version":
@@ -211,6 +238,49 @@ func run(name string, args ...string) error {
 	return nil
 }
 
+// stopService stops and disables the service that runs the Agent, without
+// waiting for it, and reports whether one does: systemd's unit, or OpenRC's
+// supervise-daemon. Run by hand, the Agent just exits.
+func stopService(log *slog.Logger) bool {
+	switch {
+	case os.Getenv("INVOCATION_ID") != "":
+		if err := run("systemctl", "disable", "--now", "--no-block", ownUnit()); err != nil {
+			log.Error("could not stop and disable the Agent's unit; do it by hand", "err", err)
+		}
+		return true
+	case facts.InitSystem() == "openrc" && parentIs("supervise-daemon"):
+		svc := cmp.Or(os.Getenv("RC_SVCNAME"), "catboat-agent")
+		if err := run("rc-update", "del", svc, "default"); err != nil {
+			log.Warn("could not take the service out of the default runlevel", "service", svc, "err", err)
+		}
+		// Stopping the service waits for this process to exit, so it runs
+		// in a session of its own and the Agent does not wait for it.
+		cmd := exec.Command("rc-service", svc, "stop")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			log.Error("could not stop the Agent's service; stop it by hand", "service", svc, "err", err)
+		}
+		return true
+	}
+	return false
+}
+
+// ownUnit is the systemd unit that runs this process, from its cgroup.
+func ownUnit() string {
+	b, _ := os.ReadFile("/proc/self/cgroup")
+	for _, line := range strings.Split(string(b), "\n") {
+		if p, ok := strings.CutPrefix(line, "0::"); ok && strings.HasSuffix(p, ".service") {
+			return path.Base(p)
+		}
+	}
+	return "catboat-agent.service"
+}
+
+func parentIs(name string) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", os.Getppid()))
+	return err == nil && strings.TrimSpace(string(b)) == name
+}
+
 // systemdBooted reports whether systemd runs the system, as sd_booted does.
 func systemdBooted() bool { return facts.InitSystem() == "systemd" }
 
@@ -232,5 +302,5 @@ supported. The Agent runs the engine as a child process.`
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: catboat-agent enroll|run|version [flags]")
+	fmt.Fprintln(os.Stderr, "usage: catboat-agent enroll|run|uninstall|version [flags]")
 }

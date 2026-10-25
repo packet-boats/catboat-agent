@@ -96,6 +96,7 @@ message AgentEnvelope {
     CertificateKeyReady certificate_key = 17;  // answer to GenerateCertificateKey
     ServedCertificates served_certificates = 18; // the certificates the engine serves now
     AgentUpgradeEvent agent_upgrade = 19;    // progress of an Agent upgrade, and why it was rolled back
+    Decommissioned decommissioned = 20;      // answer to Decommission
   }
 }
 
@@ -129,6 +130,7 @@ message ControllerEnvelope {
     AgentUpgrade upgrade_agent = 27;         // replace this Agent with a signed release
     AgentUpgradeConfirm confirm_agent_upgrade = 28; // the upgraded Agent passed probation; keep it
     LatencyResponder latency_responder = 29; // answer latency checks from the tenant's other Hosts; no reply
+    Decommission decommission = 30;          // the Host was removed from Catboat: clean up and stop
   }
 }
 
@@ -739,4 +741,25 @@ message HostSystem {
   uint64 disk_available_bytes = 11;          // free to unprivileged users
   uint64 uptime_seconds = 12;
   uint64 engine_rss_bytes = 13;              // the engine's resident memory; 0 when it is not running
+}
+
+// Decommission tells the Agent that its Host was removed from Catboat. The
+// Agent stops the engine, waits until the usage it still holds is reported,
+// deletes what Catboat put on the Host (the engine and its configurations,
+// certificates and keys, the usage and audit queues, and the Agent's own
+// identity and state), answers with Decommissioned and stops. The Agent's
+// program and service files stay until catboat-agent uninstall removes
+// them. From then on the control plane refuses this Agent; an Agent that
+// is offline when its Host is removed is refused when it next connects
+// (PermissionDenied, DecommissionedStatus) and cleans up the same way,
+// without the usage it could no longer report.
+message Decommission {
+  string host_id = 1;                        // the Agent refuses a Host that is not its own
+}
+
+message Decommissioned {
+  string host_id = 1;
+  Result result = 2;
+  string error_detail = 3;                   // what could not be deleted; the rest was
+  bool usage_reported = 4;                   // every usage snapshot was acknowledged before the queue was deleted
 }

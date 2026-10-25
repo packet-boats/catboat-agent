@@ -67,6 +67,9 @@ type Service struct {
 	lowAsked map[string]lowAsk
 	statusFn func(*agentv1.BudgetStatus)
 	trk      *tracker
+	// frozen stops polling and saving, once the Host is removed and its
+	// state is about to be deleted.
+	frozen bool
 }
 
 type persisted struct {
@@ -178,6 +181,9 @@ func (s *Service) Open(engine Engine) error {
 
 // save persists the state; the caller holds s.mu.
 func (s *Service) save() {
+	if s.frozen {
+		return
+	}
 	if err := state.WriteJSON(s.path(), s.st, 0o600); err != nil {
 		s.Log.Error("could not save usage state", "err", err)
 	}
@@ -278,8 +284,16 @@ func (s *Service) Run(ctx context.Context) {
 
 var errEpochChanged = errors.New("engine restarted during the reading")
 
+var errFrozen = errors.New("usage is no longer read: the Host was removed")
+
 // Poll reads every counter once.
 func (s *Service) Poll(ctx context.Context, boundary bool) error {
+	s.mu.Lock()
+	frozen := s.frozen
+	s.mu.Unlock()
+	if frozen {
+		return errFrozen
+	}
 	err := s.engine.WithSSM(func(v singbox.View) error {
 		return s.pollLocked(ctx, v, boundary, "")
 	})
@@ -555,4 +569,31 @@ func (s *Service) unsent(max int) []int {
 	}
 	sort.Ints(idx)
 	return idx
+}
+
+// Drain freezes the service and waits until every queued snapshot was
+// acknowledged, or until timeout, for a Host that is removed: nothing is
+// read or saved after it, and it reports whether the queue emptied. The
+// engine is stopped first, so its final snapshots are in the queue.
+func (s *Service) Drain(ctx context.Context, timeout time.Duration) bool {
+	s.mu.Lock()
+	s.frozen = true
+	s.mu.Unlock()
+	deadline := time.Now().Add(timeout)
+	for {
+		s.mu.Lock()
+		n := len(s.st.Queue)
+		s.mu.Unlock()
+		if n == 0 {
+			return true
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return false
+		}
+		s.notifyQueued()
+		select {
+		case <-ctx.Done():
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }

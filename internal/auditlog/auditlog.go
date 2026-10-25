@@ -70,6 +70,25 @@ type Log struct {
 	mu    sync.Mutex
 	f     *file
 	added chan struct{}
+	// closed stops writing the queue, once the Host is removed and its
+	// state is about to be deleted.
+	closed bool
+}
+
+// Close stops writing the queue to disk.
+func (l *Log) Close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+}
+
+func (l *Log) save() {
+	if l.closed {
+		return
+	}
+	if err := state.WriteJSON(l.path(), l.f, 0o600); err != nil {
+		l.Log.Error("could not save the audit queue", "err", err)
+	}
 }
 
 func (l *Log) path() string { return filepath.Join(l.Dir, "audit-queue.json") }
@@ -108,9 +127,7 @@ func (l *Log) Add(action, resourceType, resourceID, outcome, reason string, payl
 		l.f.Dropped += uint64(len(l.f.Queue) - maxQueued)
 		l.f.Queue = l.f.Queue[len(l.f.Queue)-maxQueued:]
 	}
-	if err := state.WriteJSON(l.path(), l.f, 0o600); err != nil {
-		l.Log.Error("could not save the audit queue", "err", err)
-	}
+	l.save()
 	l.Log.Info("local audit event", "action", action, "resource", resourceID, "reason", reason)
 	select {
 	case l.added <- struct{}{}:
@@ -139,7 +156,7 @@ func (l *Log) ack(through uint64) {
 		return
 	}
 	l.f.Queue = l.f.Queue[i:]
-	state.WriteJSON(l.path(), l.f, 0o600)
+	l.save()
 }
 
 // Report sends queued events on the ReportAudit stream until ctx ends or the

@@ -98,6 +98,32 @@ the file system that holds the Agent's state, uptime and the engine's
 resident memory, all read from `/proc` and `statfs`. A figure it can't read
 is left out rather than sent as zero.
 
+## Remove the Agent
+
+Remove the Host in Catboat first: **Remove host** on its page in the
+console, or `catboatctl hosts remove <host>`. Catboat refuses while a route
+still uses the Host or it is the last Host that dials an external Node. If
+the Agent is connected, Catboat asks it to stop the engine, report the usage
+it still holds, and delete what Catboat put on the Host: everything in the
+state directory, which is the engines, configurations, certificates and
+keys, queues, and the Agent's own key and enrollment. The Agent then
+disables its service and stops. If it is offline, it does the same when it
+next connects and Catboat refuses it as removed; the usage it held is then
+lost. The Agent leaves the file `decommissioned` in the state directory and
+does not start again.
+
+Then remove the Agent itself, as root:
+
+```sh
+catboat-agent uninstall
+```
+
+It stops and disables the service, stops the engine if it still runs, and
+removes the state directory, the service files, the log under OpenRC, the
+`chantey` user it created, and `/usr/local/bin/catboat-agent`. On a Host that
+is still in Catboat it refuses; `--force` removes the Agent anyway, and
+Catboat sees the Host offline until it is removed there too.
+
 ## Supported systems
 
 Linux on amd64 and arm64 with systemd. Debian 12 and 13, Ubuntu 22.04 and
@@ -149,6 +175,7 @@ Node.
 | `internal/engine/singbox` | install, check, run, switch, roll back; SSM and API Service clients |
 | `internal/control` | the control stream and command handling |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
+| `internal/uninstall` | `catboat-agent uninstall` |
 | `internal/probe` | SOCKS5, path, REALITY site and exit (UDP and IPv6) probes |
 | `internal/latency` | the latency responder and the round trips to Hosts and Nodes |
 | `internal/sysstat` | CPU, load, memory, disk and uptime for the heartbeat |
