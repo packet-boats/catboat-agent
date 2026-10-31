@@ -61,6 +61,7 @@ func (s *Service) Report(ctx context.Context, client agentv1.AgentControlClient)
 	for {
 		b := s.nextBatch()
 		if b == nil {
+			s.flushKept()
 			// Repeat the marker now and then: the control plane keeps it per
 			// connection and may have missed it.
 			if !drained || time.Since(drainedAt) > 30*time.Second {
@@ -145,13 +146,17 @@ func (s *Service) acked(id uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := s.st.Queue[:0]
+	var done []snapshot
 	for _, q := range s.st.Queue {
 		if q.Batch != id {
 			out = append(out, q)
+		} else {
+			done = append(done, q)
 		}
 	}
 	s.st.Queue = out
 	s.save()
+	s.keep(done)
 }
 
 // unflight returns unacknowledged snapshots to the queue after the stream

@@ -390,6 +390,22 @@ func (a *Agent) checkTerm(msg *agentv1.ControllerEnvelope) error {
 		// Without the record a restarted Agent could accept the old leader.
 		return fmt.Errorf("could not save the controller term: %w", err)
 	}
+	if g > a.ctl.Generation {
+		// The control plane was restored from a backup: it lacks the usage
+		// it acknowledged after the backup, so report the kept snapshots
+		// again. Not under ctlMu, which sending takes.
+		from := a.ctl.Generation
+		a.Log.Warn("the control plane was restored from a backup; following it and reporting kept usage again",
+			"generation", g, "highest_generation", from)
+		a.audit.Add("controller.generation_raised", "host", a.enr.HostID, "succeeded", "control plane restored from a backup",
+			map[string]any{"generation": g, "previous_generation": from})
+		if a.usage != nil {
+			go func() {
+				n := a.usage.Requeue()
+				a.Log.Info("kept usage snapshots queued again", "snapshots", n)
+			}()
+		}
+	}
 	a.ctl = next
 	return nil
 }

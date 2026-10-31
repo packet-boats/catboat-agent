@@ -72,8 +72,12 @@ func TestCheckTerm(t *testing.T) {
 			t.Errorf("generation %d term %d: err %v, want accepted %v", c.gen, c.term, err, c.ok)
 		}
 	}
-	if n := len(a.audit.Pending(10)); n != 3 {
-		t.Errorf("%d controller.stale_term events, want 3", n)
+	count := map[string]int{}
+	for _, e := range a.audit.Pending(10) {
+		count[e.Action]++
+	}
+	if count["controller.stale_term"] != 3 || count["controller.generation_raised"] != 1 {
+		t.Errorf("audit events %v, want 3 controller.stale_term and 1 controller.generation_raised", count)
 	}
 
 	// A restarted Agent still refuses the old leader.

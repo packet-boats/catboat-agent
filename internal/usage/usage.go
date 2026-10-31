@@ -70,6 +70,12 @@ type Service struct {
 	// frozen stops polling and saving, once the Host is removed and its
 	// state is about to be deleted.
 	frozen bool
+
+	// kept are acknowledged snapshots, reported again after a restore
+	// (kept.go).
+	kept      []snapshot
+	keptDirty bool
+	keptSaved time.Time
 }
 
 type persisted struct {
@@ -167,6 +173,11 @@ func (s *Service) Open(engine Engine) error {
 	}
 	for i := range s.st.Queue {
 		s.st.Queue[i].Batch = 0 // nothing is in flight after a restart
+	}
+	if err := s.openKept(); err != nil {
+		// Only needed after a restore of the control plane.
+		s.Log.Warn("kept usage snapshots unreadable; starting without them", "err", err)
+		s.kept = nil
 	}
 	s.pending = map[string]int64{}
 	s.readAt = map[string]time.Time{}
