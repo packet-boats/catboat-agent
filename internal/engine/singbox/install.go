@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/packet-boats/catboat-agent/internal/state"
 	"github.com/packet-boats/catboat-agent/manifest"
 )
 
@@ -41,16 +42,33 @@ type Fetcher func(ctx context.Context, name, sha256hex string, w io.Writer) erro
 
 // Install verifies the signed manifest, fetches the archive for this platform,
 // checks its SHA-256 and installs the binary. It returns the binary's SHA-256.
+// The builds the manifest revokes are remembered first, and a revoked build
+// is refused whichever manifest offers it, even when it is already on disk.
+// An engine that is already running is not touched.
 func (d *Driver) Install(ctx context.Context, version string, raw, sig []byte, trusted []ed25519.PublicKey, fetch Fetcher) (string, error) {
 	m, err := manifest.Verify(raw, sig, trusted)
 	if err != nil {
-		code := "manifest_signature_invalid"
-		if errors.Is(err, manifest.ErrNoTrustedKeys) {
+		code := "manifest_invalid"
+		switch {
+		case errors.Is(err, manifest.ErrNoTrustedKeys):
 			code = "no_trusted_manifest_keys"
+		case errors.Is(err, manifest.ErrSignature):
+			code = "manifest_signature_invalid"
 		}
 		return "", &InstallError{code, err.Error()}
 	}
+	revoked, err := state.RememberRevoked(d.StateDir, m.Revoked)
+	if err != nil {
+		return "", &InstallError{"revoked_list_unwritable", err.Error()}
+	}
 	art, err := m.Find(EngineName, version, runtime.GOOS, runtime.GOARCH)
+	if r, ok := manifest.IsRevoked(revoked, EngineName, version, art.SHA256); ok {
+		detail := fmt.Sprintf("%s %s", EngineName, version)
+		if r.Reason != "" {
+			detail += ": " + r.Reason
+		}
+		return "", &InstallError{"build_revoked", detail}
+	}
 	if err != nil {
 		code := "version_not_in_manifest"
 		if errors.Is(err, manifest.ErrPlatform) {

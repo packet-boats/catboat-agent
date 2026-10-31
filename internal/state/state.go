@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/packet-boats/catboat-agent/manifest"
 )
 
 // Enrollment is written once by "catboat-agent enroll".
@@ -96,6 +98,32 @@ func (d *Dir) LoadController() (*Controller, error) {
 
 func (d *Dir) SaveController(c *Controller) error {
 	return writeJSON(filepath.Join(d.Path, "controller.json"), c, 0o600)
+}
+
+// revokedMu serialises changes to revoked.json across every Dir and Driver
+// that share a state directory.
+var revokedMu sync.Mutex
+
+// RememberRevoked adds the builds a verified manifest revokes to the ones
+// this Host has seen before, in <dir>/revoked.json, and returns them all. The
+// list only grows: a build stays refused after the manifest that named it is
+// replaced, so an older manifest cannot bring it back.
+func RememberRevoked(dir string, add []manifest.Revocation) ([]manifest.Revocation, error) {
+	revokedMu.Lock()
+	defer revokedMu.Unlock()
+	p := filepath.Join(dir, "revoked.json")
+	var known []manifest.Revocation
+	if err := readJSON(p, &known); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	all := manifest.MergeRevoked(known, add)
+	if len(add) == 0 {
+		return all, nil
+	}
+	if err := writeJSON(p, all, 0o600); err != nil {
+		return nil, err
+	}
+	return all, nil
 }
 
 func readJSON(p string, v any) error {

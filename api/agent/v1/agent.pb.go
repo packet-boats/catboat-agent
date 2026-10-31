@@ -2118,13 +2118,15 @@ func (x *Unsupported) GetFieldNumber() uint32 {
 }
 
 type EngineInstallEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Engine        string                 `protobuf:"bytes,1,opt,name=engine,proto3" json:"engine,omitempty"`
-	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
-	Result        Result                 `protobuf:"varint,3,opt,name=result,proto3,enum=catboat.agent.v1.Result" json:"result,omitempty"`
-	BinarySha256  string                 `protobuf:"bytes,4,opt,name=binary_sha256,json=binarySha256,proto3" json:"binary_sha256,omitempty"`
-	ErrorCode     string                 `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"` // manifest_signature_invalid, version_not_in_manifest, sha256_mismatch ...
-	ErrorDetail   string                 `protobuf:"bytes,6,opt,name=error_detail,json=errorDetail,proto3" json:"error_detail,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Engine       string                 `protobuf:"bytes,1,opt,name=engine,proto3" json:"engine,omitempty"`
+	Version      string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	Result       Result                 `protobuf:"varint,3,opt,name=result,proto3,enum=catboat.agent.v1.Result" json:"result,omitempty"`
+	BinarySha256 string                 `protobuf:"bytes,4,opt,name=binary_sha256,json=binarySha256,proto3" json:"binary_sha256,omitempty"`
+	// manifest_signature_invalid, manifest_invalid, version_not_in_manifest,
+	// build_revoked (refused, whichever manifest offers it), sha256_mismatch ...
+	ErrorCode     string `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorDetail   string `protobuf:"bytes,6,opt,name=error_detail,json=errorDetail,proto3" json:"error_detail,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2203,7 +2205,9 @@ func (x *EngineInstallEvent) GetErrorDetail() string {
 
 // EngineInstall carries the signed release manifest. The Agent verifies the
 // signature with a key built into it, then fetches the artifact the manifest
-// names for its platform and checks its SHA-256 before installing.
+// names for its platform and checks its SHA-256 before installing. The Agent
+// remembers every build a manifest revokes and refuses to install those
+// builds again from any manifest.
 type EngineInstall struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Engine            string                 `protobuf:"bytes,1,opt,name=engine,proto3" json:"engine,omitempty"`
@@ -4129,7 +4133,8 @@ func (x *PolicySnapshot) GetRefreshWindowSeconds() uint32 {
 // AgentUpgrade replaces the Agent without touching the engine, which keeps
 // running. The manifest lists the Agent's release for each platform
 // ("catboat-agent" as its engine) and is checked like an engine manifest,
-// against the keys built into the running Agent; the binary comes over
+// against the keys built into the running Agent, revoked builds included;
+// the binary comes over
 // FetchArtifact. The Agent stages it, switches to it and restarts. The new
 // Agent runs on probation: unless its own checks pass and
 // AgentUpgradeConfirm arrives within probation_seconds, it switches back
@@ -4259,8 +4264,9 @@ type AgentUpgradeEvent struct {
 	Stage       AgentUpgradeEvent_Stage `protobuf:"varint,1,opt,name=stage,proto3,enum=catboat.agent.v1.AgentUpgradeEvent_Stage" json:"stage,omitempty"`
 	FromVersion string                  `protobuf:"bytes,2,opt,name=from_version,json=fromVersion,proto3" json:"from_version,omitempty"`
 	ToVersion   string                  `protobuf:"bytes,3,opt,name=to_version,json=toVersion,proto3" json:"to_version,omitempty"`
-	// manifest_signature_invalid, version_not_in_manifest, sha256_mismatch,
-	// agent_version_not_allowed, insufficient_disk, probation_failed ...
+	// manifest_signature_invalid, manifest_invalid, version_not_in_manifest,
+	// build_revoked, sha256_mismatch, agent_version_not_allowed,
+	// insufficient_disk, probation_failed ...
 	ErrorCode     string `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
 	ErrorDetail   string `protobuf:"bytes,5,opt,name=error_detail,json=errorDetail,proto3" json:"error_detail,omitempty"`
 	unknownFields protoimpl.UnknownFields

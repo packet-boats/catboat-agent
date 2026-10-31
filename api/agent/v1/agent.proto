@@ -240,13 +240,17 @@ message EngineInstallEvent {
   string version = 2;
   Result result = 3;
   string binary_sha256 = 4;
-  string error_code = 5;                     // manifest_signature_invalid, version_not_in_manifest, sha256_mismatch ...
+  // manifest_signature_invalid, manifest_invalid, version_not_in_manifest,
+  // build_revoked (refused, whichever manifest offers it), sha256_mismatch ...
+  string error_code = 5;
   string error_detail = 6;
 }
 
 // EngineInstall carries the signed release manifest. The Agent verifies the
 // signature with a key built into it, then fetches the artifact the manifest
-// names for its platform and checks its SHA-256 before installing.
+// names for its platform and checks its SHA-256 before installing. The Agent
+// remembers every build a manifest revokes and refuses to install those
+// builds again from any manifest.
 message EngineInstall {
   string engine = 1;
   string version = 2;
@@ -539,7 +543,8 @@ message PolicySnapshot {
 // AgentUpgrade replaces the Agent without touching the engine, which keeps
 // running. The manifest lists the Agent's release for each platform
 // ("catboat-agent" as its engine) and is checked like an engine manifest,
-// against the keys built into the running Agent; the binary comes over
+// against the keys built into the running Agent, revoked builds included;
+// the binary comes over
 // FetchArtifact. The Agent stages it, switches to it and restarts. The new
 // Agent runs on probation: unless its own checks pass and
 // AgentUpgradeConfirm arrives within probation_seconds, it switches back
@@ -569,8 +574,9 @@ message AgentUpgradeEvent {
   Stage stage = 1;
   string from_version = 2;
   string to_version = 3;
-  // manifest_signature_invalid, version_not_in_manifest, sha256_mismatch,
-  // agent_version_not_allowed, insufficient_disk, probation_failed ...
+  // manifest_signature_invalid, manifest_invalid, version_not_in_manifest,
+  // build_revoked, sha256_mismatch, agent_version_not_allowed,
+  // insufficient_disk, probation_failed ...
   string error_code = 4;
   string error_detail = 5;
 }

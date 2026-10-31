@@ -23,6 +23,18 @@ The trusted manifest keys are built in; there is no flag to add one at run time.
 go build -ldflags "-X main.version=0.1.0 -X main.trustedManifestKeys=<base64 Ed25519 key>[,<key>]" ./cmd/catboat-agent
 ```
 
+### Signed manifests and revoked builds
+
+The Agent installs an engine only from a manifest signed by one of its
+trusted keys, and only an archive whose SHA-256 the manifest lists. A manifest may also list revoked builds (`revoked`: component,
+version, the archives' SHA-256 and a reason). The Agent saves every revoked
+build it sees in `revoked.json` in its state directory and from then on
+refuses to install it, whichever manifest offers it and under any version
+(`build_revoked`); a manifest that offers a build it also revokes is refused
+(`manifest_invalid`). An engine that is already running is not stopped, and
+older manifests stay valid, so rolling back to the last good version and
+installing an older one still work for any build that is not revoked.
+
 ## Use
 
 ```sh
@@ -172,7 +184,7 @@ Node.
 | Path | What |
 | --- | --- |
 | `api/agent/v1` | the Agent protocol (protobuf; `buf generate`) |
-| `manifest` | signed engine manifest: format, signing, verification |
+| `manifest` | signed manifests of the engine and the Agent: format, signing, verification, revoked builds |
 | `internal/engine/singbox` | install, check, run, switch, roll back; SSM and API Service clients |
 | `internal/control` | the control stream and command handling |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
