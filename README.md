@@ -23,6 +23,21 @@ The trusted manifest keys are built in; there is no flag to add one at run time.
 go build -ldflags "-X main.version=0.1.0 -X main.trustedManifestKeys=<base64 Ed25519 key>[,<key>]" ./cmd/catboat-agent
 ```
 
+Release archives, the same bytes on every build of the same commit, version
+and keys:
+
+```sh
+release/build.sh -v 1.0.0-alpha.1 -k <key>,<key> -o dist
+```
+
+It writes `catboat-agent-<version>-linux-{amd64,arm64}.tar.gz`, each with the
+binary, `LICENSE` and `packaging/`, and their `SHA256SUMS`. It uses the Go
+toolchain named in `go.mod`, no cgo, `-trimpath` and no VCS stamp, symbol
+table or build ID, and packs with GNU tar (sorted names, owner 0, fixed
+modes, every time set to `SOURCE_DATE_EPOCH`, by default the commit time) and
+`gzip -n`. Catboat releases ship the Agent built this way with Packet Boats'
+two manifest keys, a signing key and an offline backup, both trusted.
+
 ### Signed manifests and revoked builds
 
 The Agent installs an engine only from a manifest signed by one of its
@@ -185,6 +200,7 @@ Node.
 | --- | --- |
 | `api/agent/v1` | the Agent protocol (protobuf; `buf generate`) |
 | `manifest` | signed manifests of the engine and the Agent: format, signing, verification, revoked builds |
+| `release` | `build.sh`, the reproducible release archives |
 | `internal/engine/singbox` | install, check, run, switch, roll back; SSM and API Service clients |
 | `internal/control` | the control stream and command handling |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
