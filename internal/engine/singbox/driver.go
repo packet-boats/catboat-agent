@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/packet-boats/catboat-agent/internal/selinux"
 	"github.com/packet-boats/catboat-agent/internal/state"
 )
 
@@ -431,7 +432,7 @@ func (d *Driver) adopt(ctx context.Context, rel *Release, pid int, users map[str
 
 // watch follows an adopted engine, which is not this process's child.
 func (d *Driver) watch(pid int, exited chan struct{}) {
-	for syscall.Kill(pid, 0) == nil {
+	for syscall.Kill(pid, 0) == nil && !reaped(pid) {
 		time.Sleep(500 * time.Millisecond)
 	}
 	close(exited)
@@ -444,6 +445,16 @@ func (d *Driver) watch(pid int, exited chan struct{}) {
 	}
 }
 
+// reaped reports whether pid was this process's child and has exited. An
+// Agent that replaced itself with another release (exec) is still the
+// parent of an engine started as a child process, which would otherwise
+// stay a zombie that kill(pid, 0) finds alive.
+func reaped(pid int) bool {
+	var ws syscall.WaitStatus
+	got, err := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil)
+	return err == nil && got == pid
+}
+
 // Running returns the running release, if any.
 func (d *Driver) Running() (*Release, int, int64) {
 	d.mu.Lock()
@@ -453,6 +464,37 @@ func (d *Driver) Running() (*Release, int, int64) {
 		pid = d.cmd.Process.Pid
 	}
 	return d.running, pid, d.startedAt
+}
+
+// Check reports whether the engine serves the current release: it runs, and
+// its API and every managed inbound's user API answer. With no release
+// current there is nothing to check. An upgraded Agent runs it before it
+// keeps the new release.
+func (d *Driver) Check(ctx context.Context) error {
+	if _, err := os.Readlink(d.currentLink()); err != nil {
+		return nil
+	}
+	v := d.view()
+	_, pid, _ := d.Running()
+	if v.Release == nil || pid <= 0 {
+		return errors.New("the engine does not run the current release")
+	}
+	if syscall.Kill(pid, 0) != nil {
+		return fmt.Errorf("the engine process %d is gone", pid)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if v.HasAPI {
+		if _, err := v.API.StartedAt(ctx); err != nil {
+			return fmt.Errorf("the engine API does not answer: %w", err)
+		}
+	}
+	for _, in := range v.Release.ManagedInbounds {
+		if !in.ssm().Ready(ctx) {
+			return fmt.Errorf("the user API of %s does not answer", in.InboundTag)
+		}
+	}
+	return nil
 }
 
 func (d *Driver) view() View {
@@ -642,7 +684,7 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 		if err := d.letEngineRead(bin); err != nil {
 			return fmt.Errorf("engine user %s: %w", d.User, err)
 		}
-		if err := labelProgram(bin); err != nil {
+		if err := selinux.LabelProgram(bin); err != nil {
 			d.Log.Warn("could not give the engine binary SELinux's type for programs; systemd may refuse to start it", "binary", bin, "err", err)
 		}
 		pid, err := d.startUnit(ctx, bin, cfg)

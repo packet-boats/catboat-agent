@@ -153,3 +153,10 @@ func parseKB(b []byte) map[string]uint64 {
 	}
 	return out
 }
+
+// Free is the space left for users other than root on the file system that
+// holds dir, when it can be read.
+func Free(dir string) (uint64, bool) {
+	_, avail, ok := diskSpace(dir)
+	return avail, ok
+}

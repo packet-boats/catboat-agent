@@ -48,7 +48,9 @@ refuses to install it, whichever manifest offers it and under any version
 (`build_revoked`); a manifest that offers a build it also revokes is refused
 (`manifest_invalid`). An engine that is already running is not stopped, and
 older manifests stay valid, so rolling back to the last good version and
-installing an older one still work for any build that is not revoked.
+installing an older one still work for any build that is not revoked. The
+Agent upgrades itself under the same rules, from a manifest of its own
+releases (`catboat-agent` as its engine).
 
 ## Use
 
@@ -67,8 +69,9 @@ the exact `enroll` command, for installing the Agent by hand as below.
 
 State lives in
 `/var/lib/catboat-agent` (`--state-dir`): the key and certificate, the pinned CA,
-installed engines, `releases/` with the `current` and `lkg` links, and
-`certificates/` with the keys and certificates of the engine's TLS inbounds.
+installed engines, `releases/` with the `current` and `lkg` links,
+`certificates/` with the keys and certificates of the engine's TLS inbounds,
+and `agent/` with the Agent's own releases (see [Upgrades](#upgrades)).
 Those keys are made on the Host and never leave it; only the Agent and the
 engine's user can read them.
 
@@ -124,6 +127,47 @@ stolen time since the last heartbeat, the one-minute load, memory and swap,
 the file system that holds the Agent's state, uptime and the engine's
 resident memory, all read from `/proc` and `statfs`. A figure it can't read
 is left out rather than sent as zero.
+
+## Upgrades
+
+The control plane upgrades the Agent one Host at a time, to the Agent
+release it ships (`catboatctl hosts upgrade <host>`, or **Upgrade agent** on
+the Host's page in Catboat Console). The engine keeps running throughout,
+and so does every connection.
+
+1. **Check.** The release is checked as an engine is: a manifest signed by a
+   trusted key, a build that is not revoked, and an archive with the SHA-256
+   the manifest pins. The Agent refuses a version that is not newer than its
+   own (an older one only comes back by a rollback) or that is newer than the
+   control plane, and one it has no room for (128 MiB free in the state
+   directory). The new binary must run and print its version.
+2. **Stage.** Releases live in `agent/` in the state directory, one directory
+   per version, with the links `current` and `previous`. The binary the
+   service starts, `/usr/local/bin/catboat-agent`, stays the one installed:
+   the unit keeps `/usr` read-only, and SELinux lets systemd start programs
+   there but not in the state directory. Before its first upgrade it copies
+   itself into `agent/`, so that it can be switched back to, and when it
+   starts later it hands over to the current release. When it is newer than
+   the current release, it was installed by hand again and becomes the
+   current release. With SELinux on, the Agent gives each release the type of
+   programs before it runs it, as it does for the engine.
+3. **Trial run.** The Agent switches the links and replaces itself with the
+   new release in the same process, so systemd and OpenRC see no restart. The
+   new release runs on probation, five minutes unless the control plane asks
+   for another time: it takes over the engine, checks that the engine and its
+   user APIs answer, reconnects and reports. The control plane checks its
+   heartbeat and confirms it; the Agent then keeps the new release and the one
+   before it and deletes older ones.
+4. **Rollback.** The Agent switches the links back and runs the previous
+   release again when probation ends without a confirmation, when the engine
+   does not answer within a minute, or when the new release stops more than
+   three times. The previous release reports why (`probation_failed`). Later,
+   the control plane can ask for the release kept on the Host
+   (`catboatctl hosts rollback-agent <host>`), unless it was revoked since.
+
+`agent/upgrade.json` records the last upgrade or rollback. An upgrade that
+is refused changes nothing; its reason is one of the codes listed in the
+protocol's `AgentUpgradeEvent`.
 
 ## Remove the Agent
 
@@ -203,6 +247,8 @@ Node.
 | `release` | `build.sh`, the reproducible release archives |
 | `internal/engine/singbox` | install, check, run, switch, roll back; SSM and API Service clients |
 | `internal/control` | the control stream and command handling |
+| `internal/selfupdate` | the Agent's own releases: staging, switching, probation and rollback |
+| `internal/selinux` | SELinux's type for programs, for the engine and the Agent's releases under the state directory |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
 | `internal/uninstall` | `catboat-agent uninstall` |
 | `internal/probe` | SOCKS5, path, REALITY site and exit (UDP and IPv6) probes |

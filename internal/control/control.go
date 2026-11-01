@@ -37,6 +37,7 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/identity"
 	"github.com/packet-boats/catboat-agent/internal/latency"
 	"github.com/packet-boats/catboat-agent/internal/probe"
+	"github.com/packet-boats/catboat-agent/internal/selfupdate"
 	"github.com/packet-boats/catboat-agent/internal/state"
 	"github.com/packet-boats/catboat-agent/internal/sysstat"
 	"github.com/packet-boats/catboat-agent/internal/usage"
@@ -49,7 +50,8 @@ var HeartbeatInterval = 15 * time.Second
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints",
-	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission"}
+	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
+	"rollback_agent"}
 
 type Agent struct {
 	StateDir      string
@@ -68,6 +70,9 @@ type Agent struct {
 	// EngineUser is the unprivileged user the engine runs as, as a unit or
 	// as a child process; empty is root.
 	EngineUser string
+	// Releases are the Agent's own releases, for upgrades and rollbacks;
+	// Run makes them from StateDir and Version when nil.
+	Releases *selfupdate.Releases
 
 	dir     *state.Dir
 	ids     identity.Store
@@ -95,6 +100,21 @@ type Agent struct {
 	removed  atomic.Bool
 	done     chan struct{}
 	doneOnce sync.Once
+
+	releases *selfupdate.Releases
+	// handover is set once the Agent must replace itself with another of
+	// its releases; Run returns it.
+	handover atomic.Pointer[HandOver]
+	// probationChecked is set once a release on probation found the engine
+	// serving, and confirmed once the control plane kept the release.
+	probationChecked atomic.Bool
+	confirmed        atomic.Bool
+	fetcher          selfupdate.Fetcher // a.fetch when nil; tests set it
+	// lastUpgrade is the answer to the last upgrade or rollback request,
+	// for the same request sent again while this one ran. Only the worker
+	// uses it.
+	lastUpgradeOp    string
+	lastUpgradeReply *agentv1.AgentEnvelope
 }
 
 var errRenewed = errors.New("certificate renewed")
@@ -108,6 +128,13 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer cancel()
 	a.done = make(chan struct{})
 	a.dir = &state.Dir{Path: a.StateDir}
+	a.releases = a.Releases
+	if a.releases == nil {
+		a.releases = &selfupdate.Releases{StateDir: a.StateDir, Version: a.Version, Log: a.Log}
+	}
+	if a.releases.FreeBytes == nil {
+		a.releases.FreeBytes = sysstat.Free
+	}
 	a.ids = identity.Store{Dir: a.StateDir}
 	enr, err := a.dir.LoadEnrollment()
 	if err != nil {
@@ -150,6 +177,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.driver.Resume(ctx); err != nil {
 		a.Log.Error("could not resume the current release", "err", err)
 	}
+	a.startProbation(ctx)
 
 	go a.usage.Run(ctx)
 
@@ -159,6 +187,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	backoff := time.Second
 	next := 0 // index into servers()
 	for ctx.Err() == nil {
+		if h := a.handover.Load(); h != nil {
+			return h
+		}
 		servers := a.servers()
 		server := servers[next%len(servers)]
 		start := time.Now()
@@ -168,6 +199,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		if ctx.Err() != nil {
 			return nil
+		}
+		if h := a.handover.Load(); h != nil {
+			return h
 		}
 		if refusedAsRemoved(err) {
 			a.cleanupRefused()
@@ -191,6 +225,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-a.done: // a release on probation failed
 		case <-time.After(wait + time.Duration(rand.Int64N(int64(time.Second)))):
 		}
 		if next == 0 {
@@ -299,6 +334,7 @@ func (a *Agent) session(ctx context.Context, server string) error {
 		}
 		return err
 	}
+	a.reportUpgrade()
 	go a.report(sctx, "usage", func() error { return a.usage.Report(sctx, client) })
 	go a.report(sctx, "audit", func() error { return a.audit.Report(sctx, client) })
 	go func() {
@@ -487,6 +523,7 @@ func (a *Agent) heartbeat() error {
 		SentAt:          timestamppb.Now(),
 		LkgRevision:     a.driver.LKGRevision(),
 		Engine:          &agentv1.EngineStatus{Engine: singbox.EngineName},
+		AgentRelease:    a.agentRelease(),
 	}
 	rel, pid, startedAt := a.driver.Running()
 	if rel == nil {
@@ -524,7 +561,7 @@ func (a *Agent) worker(ctx context.Context) {
 			if err := a.send(reply); err != nil {
 				a.Log.Warn("could not send result; it is kept for the resend", "operation", msg.OperationId, "err", err)
 			}
-			if a.removed.Load() {
+			if a.removed.Load() || a.handover.Load() != nil {
 				// Nothing else runs. Ending the stream from this side lets
 				// the control plane read the answer before the stream goes.
 				a.closeSend()
@@ -682,6 +719,22 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 		return a.selfSigned(b.GenerateCertificateKey)
 	case *agentv1.ControllerEnvelope_Decommission:
 		return a.decommission(ctx, b.Decommission)
+	case *agentv1.ControllerEnvelope_UpgradeAgent, *agentv1.ControllerEnvelope_RollbackAgent:
+		// The control plane sends a request again while it runs; staging
+		// once is enough, and a refused request stays refused.
+		if msg.OperationId != "" && msg.OperationId == a.lastUpgradeOp {
+			return proto.Clone(a.lastUpgradeReply).(*agentv1.AgentEnvelope)
+		}
+		var reply *agentv1.AgentEnvelope
+		if m := msg.GetUpgradeAgent(); m != nil {
+			reply = a.upgradeAgent(ctx, msg.OperationId, m)
+		} else {
+			reply = a.rollbackAgent(ctx, msg.OperationId, msg.GetRollbackAgent())
+		}
+		a.lastUpgradeOp, a.lastUpgradeReply = msg.OperationId, proto.Clone(reply).(*agentv1.AgentEnvelope)
+		return reply
+	case *agentv1.ControllerEnvelope_ConfirmAgentUpgrade:
+		return a.confirmAgentUpgrade(b.ConfirmAgentUpgrade)
 	case *agentv1.ControllerEnvelope_Close:
 		start := time.Now()
 		n, err := a.usage.Close(ctx, b.Close.CredentialIds, b.Close.ConnectionIds)

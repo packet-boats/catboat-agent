@@ -28,6 +28,8 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 	"github.com/packet-boats/catboat-agent/internal/enroll"
 	"github.com/packet-boats/catboat-agent/internal/facts"
+	"github.com/packet-boats/catboat-agent/internal/selfupdate"
+	"github.com/packet-boats/catboat-agent/internal/selinux"
 	"github.com/packet-boats/catboat-agent/internal/uninstall"
 	"github.com/packet-boats/catboat-agent/internal/usage"
 	"github.com/packet-boats/catboat-agent/manifest"
@@ -105,6 +107,16 @@ func main() {
 		unit := fs.String("engine-systemd", "auto", "run the engine as a systemd unit of its own: yes, no, or auto (yes when systemd runs the system and the Agent runs as root)")
 		engineUser := fs.String("engine-user", defaultEngineUser, "unprivileged user the engine runs as; enroll creates the default user")
 		fs.Parse(os.Args[2:])
+		// Before anything else: this binary may have to hand over to the
+		// current release, or to the previous one when the current one is
+		// on probation and failed.
+		releases := &selfupdate.Releases{StateDir: *dir, Version: version, Log: log}
+		if bin, err := releases.Launch(); err != nil {
+			log.Error("could not check the Agent's releases", "err", err)
+		} else if bin != "" {
+			log.Info("handing over to another Agent release", "binary", bin)
+			handOver(log, bin)
+		}
 		var engineSystemd bool
 		switch *unit {
 		case "yes":
@@ -161,11 +173,20 @@ func main() {
 			os.Exit(1)
 		}
 		a := &control.Agent{StateDir: *dir, Version: version, SourceAddress: *src, TrustedKeys: keys, Log: log,
-			ChaosUsage: os.Getenv("CATBOAT_LAB_CHAOS") == "usage", EngineSystemd: engineSystemd, EngineUser: *engineUser}
+			ChaosUsage: os.Getenv("CATBOAT_LAB_CHAOS") == "usage", EngineSystemd: engineSystemd, EngineUser: *engineUser,
+			Releases: releases}
 		if *meter != "" {
 			a.MeterInterfaces = strings.Split(*meter, ",")
 		}
-		if err := a.Run(ctx); errors.Is(err, control.ErrDecommissioned) {
+		err = a.Run(ctx)
+		var h *control.HandOver
+		if errors.As(err, &h) {
+			// The engine keeps running; the release handed over to adopts it.
+			log.Info("handing over to another Agent release", "reason", h.Reason)
+			stop()
+			handOver(log, h.Binary)
+		}
+		if errors.Is(err, control.ErrDecommissioned) {
 			log.Warn("this Host was removed from Catboat and the Agent does not start again; run catboat-agent uninstall as root to remove it")
 			// A service manager would start the Agent again as soon as
 			// it exits, so it stops the service and waits to be stopped,
@@ -203,6 +224,23 @@ func main() {
 		printUsage()
 		os.Exit(2)
 	}
+}
+
+// handOver replaces this process with another release of the Agent, run
+// with the same arguments, so that the service manager sees the same
+// process. It returns only when that fails, by exiting: the service then
+// starts the current release.
+func handOver(log *slog.Logger, bin string) {
+	// The release is under the state directory, whose files a relabel of
+	// the system gives the type of state.
+	if err := selinux.LabelProgram(bin); err != nil {
+		log.Warn("could not give the Agent release SELinux's type for programs", "binary", bin, "err", err)
+	}
+	args := append([]string{bin}, os.Args[1:]...)
+	env := append(os.Environ(), selfupdate.ExecEnv+"=1")
+	err := syscall.Exec(bin, args, env)
+	log.Error("could not start the other Agent release; exiting so that the service starts the current one", "binary", bin, "err", err)
+	os.Exit(1)
 }
 
 // ensureUser creates name as a system user without a home or login shell

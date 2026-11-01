@@ -77,6 +77,25 @@ func TestUninstallSystemd(t *testing.T) {
 	}
 }
 
+// The install script links the binary to the Agent's current release in
+// the state directory; the link goes too, though the state directory goes
+// first.
+func TestUninstallLinkedBinary(t *testing.T) {
+	h := newFakeHost(t, "var/lib/catboat-agent/decommissioned", "var/lib/catboat-agent/agent/1.0.0/catboat-agent")
+	os.Symlink("1.0.0", filepath.Join(h.state, "agent/current"))
+	bin := filepath.Join(h.root, Binary)
+	os.MkdirAll(filepath.Dir(bin), 0o755)
+	if err := os.Symlink(filepath.Join(h.state, "agent/current/catboat-agent"), bin); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(h.options("")); err != nil {
+		t.Fatal(err)
+	}
+	if left := h.left(); len(left) != 0 {
+		t.Errorf("left: %v", left)
+	}
+}
+
 func TestUninstallOpenRC(t *testing.T) {
 	h := newFakeHost(t, "var/lib/catboat-agent/decommissioned", "etc/init.d/catboat-agent", "etc/logrotate.d/catboat-agent",
 		"var/log/catboat-agent.log", "usr/local/bin/catboat-agent")

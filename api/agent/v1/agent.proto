@@ -131,6 +131,7 @@ message ControllerEnvelope {
     AgentUpgradeConfirm confirm_agent_upgrade = 28; // the upgraded Agent passed probation; keep it
     LatencyResponder latency_responder = 29; // answer latency checks from the tenant's other Hosts; no reply
     Decommission decommission = 30;          // the Host was removed from Catboat: clean up and stop
+    AgentRollback rollback_agent = 31;       // go back to the Agent release kept on the Host
   }
 }
 
@@ -150,6 +151,14 @@ message Heartbeat {
   google.protobuf.Timestamp sent_at = 6;
   uint64 lkg_revision = 7;
   HostSystem system = 8;                     // absent from Agents before host_system
+  AgentRelease agent_release = 9;            // absent from Agents before upgrade_agent
+}
+
+// AgentRelease is what the Agent keeps of its own releases.
+message AgentRelease {
+  string previous_version = 1;               // kept on the Host for a rollback; empty when none
+  string probation_version = 2;              // the running version while it is on probation; empty once confirmed
+  google.protobuf.Timestamp probation_until = 3; // the Agent switches back unless confirmed by then
 }
 
 message EngineStatus {
@@ -544,11 +553,14 @@ message PolicySnapshot {
 // running. The manifest lists the Agent's release for each platform
 // ("catboat-agent" as its engine) and is checked like an engine manifest,
 // against the keys built into the running Agent, revoked builds included;
-// the binary comes over
-// FetchArtifact. The Agent stages it, switches to it and restarts. The new
-// Agent runs on probation: unless its own checks pass and
-// AgentUpgradeConfirm arrives within probation_seconds, it switches back
-// to the previous release and restarts that.
+// the binary comes over FetchArtifact. The Agent answers STAGED once the
+// release is fetched, checked and staged (or REJECTED), then RESTARTING,
+// and replaces itself with the new release. The new Agent runs on
+// probation: once its own checks pass and it has sent a heartbeat, it sends
+// PROBATION under the same operation ID. Unless AgentUpgradeConfirm arrives
+// within probation_seconds of the switch, it switches back to the previous
+// release and restarts that, which sends ROLLED_BACK under the same
+// operation ID. A release that keeps failing to start is switched back too.
 message AgentUpgrade {
   string version = 1;                        // higher than the running Agent's
   bytes manifest = 2;                        // canonical JSON, see manifest package
@@ -557,6 +569,9 @@ message AgentUpgrade {
   string control_plane_version = 5;          // the Agent refuses a version newer than this
 }
 
+// AgentUpgradeConfirm ends probation; the Agent answers CONFIRMED, also to
+// a confirmation it already took, and deletes the releases older than the
+// one it keeps for a rollback.
 message AgentUpgradeConfirm {
   string version = 1;
 }
@@ -572,13 +587,32 @@ message AgentUpgradeEvent {
     REJECTED = 6;                            // refused before staging
   }
   Stage stage = 1;
+  // The release the Agent leaves and the one it switches to. ROLLED_BACK
+  // after an upgrade leaves the upgraded release (from) and runs the one
+  // before it again (to).
   string from_version = 2;
   string to_version = 3;
-  // manifest_signature_invalid, manifest_invalid, version_not_in_manifest,
-  // build_revoked, sha256_mismatch, agent_version_not_allowed,
-  // insufficient_disk, probation_failed ...
+  // REJECTED: manifest_signature_invalid, manifest_invalid,
+  // no_trusted_manifest_keys, version_not_in_manifest,
+  // platform_not_in_manifest, build_revoked, revoked_list_unwritable,
+  // sha256_mismatch, artifact_fetch_failed, artifact_unpack_failed,
+  // agent_check_failed, agent_version_not_allowed, insufficient_disk,
+  // upgrade_in_progress, no_previous_version, not_on_probation (a
+  // confirmation for another release), stage_failed. ROLLED_BACK:
+  // probation_failed (error_detail says which check), or
+  // rollback_requested after AgentRollback.
   string error_code = 4;
   string error_detail = 5;
+}
+
+// AgentRollback switches the Agent back to the release it kept, the one it
+// ran before its last upgrade, and restarts that. The engine keeps running.
+// The Agent answers RESTARTING, or REJECTED with no_previous_version when it
+// keeps no release or another one than version, or build_revoked when that
+// release is revoked. The previous Agent then sends ROLLED_BACK with
+// rollback_requested under the same operation ID.
+message AgentRollback {
+  string version = 1;                        // the kept release the control plane expects
 }
 
 // ControlPlaneEndpoints lists the nodes of a control plane with a standby.

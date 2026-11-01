@@ -245,11 +245,32 @@ func TestDriverEngineOutlivesAgent(t *testing.T) {
 	if runningRevision(next) != 1 || !listening(p1) {
 		t.Fatal("revision 1 is not serving after the adoption")
 	}
+	if err := next.Check(context.Background()); err != nil {
+		t.Fatalf("check after the adoption: %v", err)
+	}
 
 	next.Stop()
 	time.Sleep(500 * time.Millisecond)
 	if listening(p1) {
 		t.Fatal("the engine is still serving after Stop")
+	}
+	if err := next.Check(context.Background()); err == nil {
+		t.Fatal("check passed with the engine stopped")
+	}
+}
+
+// Check passes with no release to serve, and fails when the current
+// release is not running.
+func TestDriverCheckWithoutEngine(t *testing.T) {
+	d := &Driver{StateDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
+	if err := d.Check(context.Background()); err != nil {
+		t.Fatalf("nothing deployed: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(d.releasesDir(), "1"), d.currentLink()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Check(context.Background()); err == nil {
+		t.Fatal("check passed with the current release not running")
 	}
 }
 
@@ -420,25 +441,6 @@ func TestUnknownSetting(t *testing.T) {
 		if strings.HasPrefix(a, "LockPersonality=") {
 			t.Error("a skipped setting is still passed")
 		}
-	}
-}
-
-func TestWithType(t *testing.T) {
-	for in, want := range map[string]string{
-		"system_u:object_r:var_lib_t:s0":          "system_u:object_r:bin_t:s0",
-		"unconfined_u:object_r:var_lib_t:s0\x00":  "unconfined_u:object_r:bin_t:s0",
-		"system_u:object_r:var_lib_t:s0:c0.c1023": "system_u:object_r:bin_t:s0:c0.c1023",
-		"system_u:object_r:var_lib_t":             "system_u:object_r:bin_t",
-	} {
-		if got, changed, err := withType(in, "bin_t"); err != nil || !changed || got != want {
-			t.Errorf("%q: %q %v %v, want %q", in, got, changed, err, want)
-		}
-	}
-	if _, changed, err := withType("system_u:object_r:bin_t:s0", "bin_t"); err != nil || changed {
-		t.Errorf("already bin_t: changed %v, err %v", changed, err)
-	}
-	if _, _, err := withType("bin_t", "bin_t"); err == nil {
-		t.Error("a bare type is not a label")
 	}
 }
 
