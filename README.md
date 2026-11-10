@@ -9,8 +9,9 @@ to the engine's `managed` inbounds over the local SSM API, each with the
 credential its inbound's protocol takes, and probes external Nodes and routes
 from the Host that dials them, and its own Host's UDP and IPv6 reach for
 routes that leave from it. It also times round trips to the tenant's other
-Hosts and to external Nodes, for the latency Route Studio shows, and answers
-the other Hosts' checks.
+Hosts and to external Nodes, for the latency Route Studio shows, answers
+the other Hosts' checks, and checks the routes through its Host while they
+run.
 
 Licensed under Apache-2.0. Contributions need a DCO sign-off; see the
 `packet-boats/.github` repository for the contribution guide.
@@ -238,6 +239,40 @@ password, and adds the authentication; the others offer no authentication,
 and the Node's refusal still times the greeting. No CONNECT is sent to a
 Node.
 
+## Route checks
+
+The control plane tells each Agent which checks to run for the routes
+through its Host, and sends a new set when a route is published, removed or
+has a Host or Node replaced:
+
+- **Each segment**, from the Host before it, about every 30 seconds. A
+  Trojan link gets a TLS handshake that checks the link certificate's pinned
+  key, and a Hysteria2 link a QUIC handshake, with salamander obfuscation
+  when the link uses it. A Shadowsocks 2022 or VLESS + REALITY link gets a
+  TCP connection only, since a REALITY inbound hands handshakes it doesn't
+  know to its target site. No link password is sent. An external SOCKS5
+  Node gets the greeting and the sign-in from the Host that dials it, and no
+  CONNECT.
+- **End to end**, from the entry Host, about every minute: an HTTP request
+  through the route's probe inbound, which listens on 127.0.0.1 only, to the
+  control plane's echo endpoint, which answers with the address the request
+  came from. The Agent compares it with the route's exit address. When the
+  request fails and the echo endpoint doesn't answer the Host directly
+  either, the result is inconclusive rather than failed.
+- **UDP end to end**, only for routes that carry UDP, about every 5
+  minutes: one datagram through the route to the control plane's UDP echo,
+  with a token the control plane issues.
+
+Each kind's first round starts at a random point of its interval, so Agents
+that start together spread out. The Agent counts failures and successes in
+a row and sends the results after each round. It keeps checking while the
+control connection is down, and keeps the set of checks in the state
+directory, readable by root only, so checking resumes after a restart; the
+counts start again. The control plane decides from the results whether a
+route is healthy, degraded, down or unknown, and sends the alerts. The Agent
+never changes a route on its own. The checks' bytes through the route are
+metered as probe traffic, never against a subscriber.
+
 ## Layout
 
 | Path | What |
@@ -251,8 +286,9 @@ Node.
 | `internal/selinux` | SELinux's type for programs, for the engine and the Agent's releases under the state directory |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
 | `internal/uninstall` | `catboat-agent uninstall` |
-| `internal/probe` | SOCKS5, path, REALITY site and exit (UDP and IPv6) probes |
+| `internal/probe` | SOCKS5, path, REALITY site and exit (UDP and IPv6) probes, and the segment checks (TCP, TLS, QUIC, SOCKS5 sign-in) |
 | `internal/latency` | the latency responder and the round trips to Hosts and Nodes |
+| `internal/health` | the route checks: rounds, counts and reports |
 | `internal/sysstat` | CPU, load, memory, disk and uptime for the heartbeat |
 | `packaging` | the Agent's systemd unit and OpenRC service, also as Go strings for the control plane's install script |
 | `test/distros` | the driver tests and install steps on several distributions, and on Alpine |

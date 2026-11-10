@@ -124,3 +124,54 @@ func fetchEcho(ctx context.Context, dial func(ctx context.Context, network, addr
 	}
 	return e.IP, nil
 }
+
+// EchoPath is EchoVia for a route's health check: it also returns the bytes
+// sent and received through the proxy.
+func EchoPath(ctx context.Context, socksAddr, user, pass, echoURL string, ca *x509.Certificate) (string, uint64, error) {
+	var auth *proxy.Auth
+	if user != "" {
+		auth = &proxy.Auth{User: user, Password: pass}
+	}
+	var conns []*CountingConn
+	fwd := dialFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		d := net.Dialer{Timeout: 5 * time.Second}
+		c, err := d.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		cc := &CountingConn{Conn: c}
+		conns = append(conns, cc)
+		return cc, nil
+	})
+	dialer, err := proxy.SOCKS5("tcp", socksAddr, auth, fwd)
+	if err != nil {
+		return "", 0, err
+	}
+	ip, err := fetchEcho(ctx, dialer.(proxy.ContextDialer).DialContext, echoURL, ca)
+	var moved uint64
+	for _, c := range conns {
+		moved += c.Bytes()
+	}
+	return ip, moved, err
+}
+
+// EchoDirect fetches the echo endpoint from this Host itself, from source
+// when it is set: whether the control plane's echo answers at all.
+func EchoDirect(ctx context.Context, echoURL string, ca *x509.Certificate, source string) (string, error) {
+	d := net.Dialer{Timeout: 5 * time.Second}
+	if source != "" {
+		d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(source)}
+	}
+	return fetchEcho(ctx, d.DialContext, echoURL, ca)
+}
+
+// dialFunc is a proxy.ContextDialer made of a function.
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+func (f dialFunc) Dial(network, addr string) (net.Conn, error) {
+	return f(context.Background(), network, addr)
+}
+
+func (f dialFunc) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return f(ctx, network, addr)
+}

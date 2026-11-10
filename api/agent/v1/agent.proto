@@ -97,6 +97,7 @@ message AgentEnvelope {
     ServedCertificates served_certificates = 18; // the certificates the engine serves now
     AgentUpgradeEvent agent_upgrade = 19;    // progress of an Agent upgrade, and why it was rolled back
     Decommissioned decommissioned = 20;      // answer to Decommission
+    RouteHealthReport route_health = 21;     // results of the route checks of RouteHealth, after each round
   }
 }
 
@@ -132,6 +133,7 @@ message ControllerEnvelope {
     LatencyResponder latency_responder = 29; // answer latency checks from the tenant's other Hosts; no reply
     Decommission decommission = 30;          // the Host was removed from Catboat: clean up and stop
     AgentRollback rollback_agent = 31;       // go back to the Agent release kept on the Host
+    RouteHealth route_health = 32;           // the route checks this Agent runs on its own; replaces the last set; no reply
   }
 }
 
@@ -528,6 +530,102 @@ message LatencyResult {
   uint32 udp_received = 11;
   int64 handshake_us = 12;                   // socks: median of the greeting and authentication
   google.protobuf.Timestamp checked_at = 13;
+}
+
+// RouteHealth is every route check this Agent runs from its Host: one
+// HopCheck per segment that starts here, and one PathProbe per route that
+// enters here. It replaces the set the Agent had; an empty message stops
+// them all. The Agent keeps the set across restarts and runs the checks on
+// its own clock, also while the control plane is unreachable, and sends a
+// RouteHealthReport after each round, and one with the latest result of
+// every check when it gets a new set. Checks of the same check_id keep
+// their counts when the set is replaced. The control plane sends it to
+// Agents that list "route_health", when they connect and whenever the routes
+// through their Host change.
+message RouteHealth {
+  repeated HopCheck hops = 1;
+  repeated PathProbe paths = 2;
+  uint32 hop_interval_seconds = 3;           // 0: 30
+  uint32 path_interval_seconds = 4;          // 0: 60
+  uint32 udp_interval_seconds = 5;           // 0: 300
+}
+
+// HopCheck checks that the next hop of one segment answers, without sending
+// any traffic through it. It dials from the Host's source address when one
+// is set, within five seconds.
+//   kind "tcp"    a TCP connection to address is accepted. For links whose
+//                 server says nothing until a real client has sent data
+//                 that only it can send (Shadowsocks 2022, VLESS + REALITY).
+//   kind "tls"    TCP, then a TLS handshake offering alpn and server_name,
+//                 whose certificate's public key (SubjectPublicKeyInfo) has
+//                 the SHA-256 spki_sha256 (Trojan links).
+//   kind "quic"   a QUIC handshake, pinned the same way; with
+//                 obfs_password, every packet is obfuscated with Salamander,
+//                 as the link's are (Hysteria2 links).
+//   kind "socks"  TCP, the SOCKS5 greeting and, with a username, the
+//                 authentication; no CONNECT (external Nodes).
+message HopCheck {
+  string check_id = 1;
+  string route_instance_id = 2;
+  uint32 segment_index = 3;                  // 0 is the segment that leaves the entry
+  string target_id = 4;                      // the next hop: a Host or Node ID
+  string kind = 5;
+  string address = 6;                        // host:port
+  string server_name = 7;
+  repeated string alpn = 8;
+  string spki_sha256 = 9;                    // hex
+  string obfs_password = 10;
+  string username = 11;
+  string password = 12;
+}
+
+// PathProbe checks a whole route from its entry, as PathCheck does after a
+// deployment: it fetches echo_url through the route's local probe inbound
+// and compares the address the echo endpoint saw with
+// expect_egress_address. When that fails, the Agent fetches echo_url
+// directly from the Host; if that fails too, the result is
+// RESULT_INCONCLUSIVE with error_code "echo_unreachable", because then
+// nothing shows the route is down. With udp_echo_address, the Agent also
+// sends a datagram through the probe inbound (SOCKS5 UDP ASSOCIATE) to the
+// UDP echo endpoint every udp_interval_seconds, in HostProbe's format, and
+// reports it as kind "path_udp".
+message PathProbe {
+  string check_id = 1;
+  string route_instance_id = 2;
+  string socks_address = 3;                  // local probe inbound, 127.0.0.1:port
+  string socks_username = 4;
+  string socks_password = 5;
+  string echo_url = 6;
+  string expect_egress_address = 7;          // empty: only check the route answers
+  string udp_echo_address = 8;               // host:port; empty skips the UDP check
+  bytes udp_token = 9;
+}
+
+// RouteHealthReport carries the results of one round of checks, or the
+// latest result of every check after a new RouteHealth.
+message RouteHealthReport {
+  repeated RouteCheckResult results = 1;
+}
+
+// RouteCheckResult is the latest result of one check. The counts are the
+// Agent's own, so a control plane that was away sees how long a failure
+// has lasted. error_code is one of timeout, refused, unreachable, tls,
+// certificate, quic, socks_greeting, socks_auth, path, egress_mismatch,
+// udp, echo_unreachable; error_detail says more, without secrets.
+message RouteCheckResult {
+  string check_id = 1;
+  string route_instance_id = 2;
+  string kind = 3;                           // "hop", "path" or "path_udp"
+  uint32 segment_index = 4;                  // hops only
+  Result result = 5;
+  string error_code = 6;
+  string error_detail = 7;
+  int64 latency_ms = 8;                      // hops: the handshake; paths: the whole fetch
+  string observed_egress_address = 9;        // paths: the address the echo endpoint saw
+  uint32 consecutive_failures = 10;          // RESULT_INCONCLUSIVE counts as neither
+  uint32 consecutive_successes = 11;
+  google.protobuf.Timestamp checked_at = 12;
+  uint64 probe_bytes = 13;                   // paths: bytes sent and received through the probe inbound by this check
 }
 
 message EngineSwitch {}

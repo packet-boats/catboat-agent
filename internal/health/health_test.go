@@ -1,0 +1,204 @@
+// Copyright 2026 Packet Boats
+// SPDX-License-Identifier: Apache-2.0
+
+package health
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
+	"github.com/packet-boats/catboat-agent/internal/probe"
+)
+
+type recorder struct {
+	mu      sync.Mutex
+	reports []*agentv1.RouteHealthReport
+	fail    bool
+}
+
+func (r *recorder) report(rep *agentv1.RouteHealthReport) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fail {
+		return errors.New("not connected")
+	}
+	r.reports = append(r.reports, rep)
+	return nil
+}
+
+func (r *recorder) last() *agentv1.RouteHealthReport {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.reports) == 0 {
+		return nil
+	}
+	return r.reports[len(r.reports)-1]
+}
+
+func newRunner(t *testing.T, rec *recorder) *Runner {
+	r := &Runner{StateDir: t.TempDir(), Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Report: rec.report}
+	r.init()
+	return r
+}
+
+func byID(rep *agentv1.RouteHealthReport) map[string]*agentv1.RouteCheckResult {
+	m := map[string]*agentv1.RouteCheckResult{}
+	for _, r := range rep.GetResults() {
+		m[r.Kind+"/"+r.CheckId] = r
+	}
+	return m
+}
+
+func TestCountsAndReports(t *testing.T) {
+	rec := &recorder{}
+	r := newRunner(t, rec)
+	var hopErr error
+	r.hop = func(ctx context.Context, h probe.Hop, source string) (time.Duration, error) {
+		return 3 * time.Millisecond, hopErr
+	}
+	pathRes := pathResult{result: agentv1.Result_RESULT_OK, observed: "198.51.100.7", bytes: 900}
+	r.path = func(ctx context.Context, p *agentv1.PathProbe) pathResult { return pathRes }
+	cfg := &agentv1.RouteHealth{
+		Hops:  []*agentv1.HopCheck{{CheckId: "h1", RouteInstanceId: "r1", SegmentIndex: 0, Kind: "tcp", Address: "192.0.2.1:20001"}},
+		Paths: []*agentv1.PathProbe{{CheckId: "p1", RouteInstanceId: "r1", ExpectEgressAddress: "198.51.100.7"}},
+	}
+	if err := r.Set(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	r.Round(ctx, "hop")
+	got := byID(rec.last())["hop/h1"]
+	if got.Result != agentv1.Result_RESULT_OK || got.ConsecutiveSuccesses != 1 || got.LatencyMs != 3 {
+		t.Fatalf("first hop result: %v", got)
+	}
+	hopErr = &probe.Failure{Code: "refused", Err: errors.New("connection refused")}
+	r.Round(ctx, "hop")
+	r.Round(ctx, "hop")
+	got = byID(rec.last())["hop/h1"]
+	if got.Result != agentv1.Result_RESULT_FAILED || got.ConsecutiveFailures != 2 || got.ConsecutiveSuccesses != 0 || got.ErrorCode != "refused" {
+		t.Fatalf("after two failures: %v", got)
+	}
+
+	r.Round(ctx, "path")
+	p := byID(rec.last())["path/p1"]
+	if p.Result != agentv1.Result_RESULT_OK || p.ObservedEgressAddress != "198.51.100.7" || p.ProbeBytes != 900 || p.ConsecutiveSuccesses != 1 {
+		t.Fatalf("path: %v", p)
+	}
+	// An inconclusive result (the echo endpoint is down) counts as
+	// neither: one more success is the second in a row.
+	pathRes = pathResult{result: agentv1.Result_RESULT_INCONCLUSIVE, code: "echo_unreachable"}
+	r.Round(ctx, "path")
+	if p := byID(rec.last())["path/p1"]; p.ConsecutiveSuccesses != 1 || p.ConsecutiveFailures != 0 || p.ErrorCode != "echo_unreachable" {
+		t.Fatalf("inconclusive path: %v", p)
+	}
+	pathRes = pathResult{result: agentv1.Result_RESULT_OK}
+	r.Round(ctx, "path")
+	if p := byID(rec.last())["path/p1"]; p.ConsecutiveSuccesses != 2 {
+		t.Fatalf("path after inconclusive: %v", p)
+	}
+	// No UDP check without a UDP echo address.
+	n := len(rec.reports)
+	r.Round(ctx, "path_udp")
+	if len(rec.reports) != n {
+		t.Fatal("a UDP round ran with no UDP checks")
+	}
+}
+
+func TestSetKeepsCountsAndPersists(t *testing.T) {
+	rec := &recorder{}
+	r := newRunner(t, rec)
+	r.hop = func(ctx context.Context, h probe.Hop, source string) (time.Duration, error) {
+		return 0, &probe.Failure{Code: "timeout", Err: errors.New("i/o timeout")}
+	}
+	cfg := &agentv1.RouteHealth{Hops: []*agentv1.HopCheck{
+		{CheckId: "keep", RouteInstanceId: "r1", Kind: "tcp", Password: "node-secret"},
+		{CheckId: "drop", RouteInstanceId: "r2", Kind: "tcp"},
+	}}
+	r.Set(cfg)
+	ctx := context.Background()
+	r.Round(ctx, "hop")
+	r.Round(ctx, "hop")
+
+	// A new set without "drop": the control plane gets the latest result
+	// of "keep" at once, with its counts, and none of "drop".
+	r.Set(&agentv1.RouteHealth{Hops: cfg.Hops[:1]})
+	rep := byID(rec.last())
+	if len(rep) != 1 || rep["hop/keep"].ConsecutiveFailures != 2 {
+		t.Fatalf("report after a new set: %v", rec.last())
+	}
+	r.Round(ctx, "hop")
+	if k := byID(rec.last())["hop/keep"]; k.ConsecutiveFailures != 3 {
+		t.Fatalf("counts restarted: %v", k)
+	}
+
+	// The set survives a restart, and its file is readable by root only.
+	fi, err := os.Stat(filepath.Join(r.StateDir, File))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("checks file: %v %v", fi, err)
+	}
+	again := &Runner{StateDir: r.StateDir, Log: r.Log}
+	if err := again.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if len(again.cfg.Hops) != 1 || again.cfg.Hops[0].Password != "node-secret" {
+		t.Fatalf("loaded checks: %v", again.cfg)
+	}
+	// An empty set stops everything.
+	r.Set(&agentv1.RouteHealth{})
+	if _, n, _ := r.interval("hop"); n != 0 {
+		t.Fatalf("%d hop checks after an empty set", n)
+	}
+}
+
+func TestChecksRunWhileOffline(t *testing.T) {
+	rec := &recorder{fail: true}
+	r := newRunner(t, rec)
+	var mu sync.Mutex
+	runs := 0
+	r.hop = func(ctx context.Context, h probe.Hop, source string) (time.Duration, error) {
+		mu.Lock()
+		runs++
+		mu.Unlock()
+		return 0, nil
+	}
+	r.Set(&agentv1.RouteHealth{HopIntervalSeconds: 1, Hops: []*agentv1.HopCheck{{CheckId: "h", Kind: "tcp"}}})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		n := runs
+		mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d checks ran in 5 seconds", n)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	// Nothing was sent, but the counts are kept for the next connection.
+	if len(rec.reports) != 0 {
+		t.Fatal("reports while not connected")
+	}
+	latest := r.Latest()
+	if len(latest) != 1 || latest[0].ConsecutiveSuccesses < 3 {
+		t.Fatalf("latest after offline rounds: %v", latest)
+	}
+	rec.fail = false
+	r.Set(&agentv1.RouteHealth{HopIntervalSeconds: 1, Hops: []*agentv1.HopCheck{{CheckId: "h", Kind: "tcp"}}})
+	if l := rec.last(); l == nil || l.Results[0].ConsecutiveSuccesses < 3 {
+		t.Fatalf("report on reconnect: %v", l)
+	}
+}

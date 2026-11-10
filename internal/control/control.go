@@ -34,6 +34,7 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 	"github.com/packet-boats/catboat-agent/internal/enroll"
 	"github.com/packet-boats/catboat-agent/internal/facts"
+	"github.com/packet-boats/catboat-agent/internal/health"
 	"github.com/packet-boats/catboat-agent/internal/identity"
 	"github.com/packet-boats/catboat-agent/internal/latency"
 	"github.com/packet-boats/catboat-agent/internal/probe"
@@ -51,7 +52,7 @@ var HeartbeatInterval = 15 * time.Second
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
-	"rollback_agent"}
+	"rollback_agent", "route_health"}
 
 type Agent struct {
 	StateDir      string
@@ -95,6 +96,7 @@ type Agent struct {
 	probeMu   sync.Mutex
 	probing   map[string]bool // operation IDs of probe requests running now
 	latency   *latency.Responder
+	health    *health.Runner
 	// removed is set once the Host was removed and the Agent cleaned up;
 	// done closes once the answer is sent, and the Agent stops.
 	removed  atomic.Bool
@@ -153,6 +155,13 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.audit = &auditlog.Log{Dir: a.StateDir, Log: a.Log}
 	a.latency = &latency.Responder{Log: a.Log, Source: a.SourceAddress}
 	defer a.latency.Close()
+	a.health = &health.Runner{StateDir: a.StateDir, Source: a.SourceAddress, CA: a.ca, Log: a.Log,
+		Report: func(r *agentv1.RouteHealthReport) error {
+			return a.send(&agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_RouteHealth{RouteHealth: r}})
+		}}
+	if err := a.health.Load(); err != nil {
+		a.Log.Warn("route checks not loaded; they come again when the control plane connects", "err", err)
+	}
 	a.usage = &usage.Service{StateDir: a.StateDir, Log: a.Log, Audit: a.audit, Interfaces: a.MeterInterfaces, Chaos: a.ChaosUsage}
 	a.driver = &singbox.Driver{StateDir: a.StateDir, Log: a.Log, Hooks: a.usage, User: a.EngineUser}
 	if a.EngineSystemd {
@@ -180,6 +189,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.startProbation(ctx)
 
 	go a.usage.Run(ctx)
+	// Route checks run whether or not the control plane is reachable.
+	go a.health.Run(ctx)
 
 	a.work = make(chan *agentv1.ControllerEnvelope, 64)
 	go a.worker(ctx)
@@ -710,6 +721,11 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 		m := b.LatencyResponder
 		if err := a.latency.Configure(m.Port, m.Allow, m.Token); err != nil {
 			a.Log.Warn("can't answer latency checks", "port", m.Port, "err", err)
+		}
+		return nil
+	case *agentv1.ControllerEnvelope_RouteHealth:
+		if err := a.health.Set(b.RouteHealth); err != nil {
+			a.Log.Error("could not keep the route checks", "err", err)
 		}
 		return nil
 	case *agentv1.ControllerEnvelope_GenerateCertificateKey:
