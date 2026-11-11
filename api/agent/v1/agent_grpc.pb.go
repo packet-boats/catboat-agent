@@ -134,11 +134,12 @@ var Enrollment_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	AgentControl_Connect_FullMethodName          = "/catboat.agent.v1.AgentControl/Connect"
-	AgentControl_FetchArtifact_FullMethodName    = "/catboat.agent.v1.AgentControl/FetchArtifact"
-	AgentControl_RenewCertificate_FullMethodName = "/catboat.agent.v1.AgentControl/RenewCertificate"
-	AgentControl_ReportUsage_FullMethodName      = "/catboat.agent.v1.AgentControl/ReportUsage"
-	AgentControl_ReportAudit_FullMethodName      = "/catboat.agent.v1.AgentControl/ReportAudit"
+	AgentControl_Connect_FullMethodName             = "/catboat.agent.v1.AgentControl/Connect"
+	AgentControl_FetchArtifact_FullMethodName       = "/catboat.agent.v1.AgentControl/FetchArtifact"
+	AgentControl_RenewCertificate_FullMethodName    = "/catboat.agent.v1.AgentControl/RenewCertificate"
+	AgentControl_ReportUsage_FullMethodName         = "/catboat.agent.v1.AgentControl/ReportUsage"
+	AgentControl_ReportAudit_FullMethodName         = "/catboat.agent.v1.AgentControl/ReportAudit"
+	AgentControl_ReportDeviceSources_FullMethodName = "/catboat.agent.v1.AgentControl/ReportDeviceSources"
 )
 
 // AgentControlClient is the client API for AgentControl service.
@@ -155,6 +156,8 @@ type AgentControlClient interface {
 	// acknowledged after it is stored; the Agent trims its queue only then.
 	ReportUsage(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[UsageSnapshotBatch, UsageAck], error)
 	ReportAudit(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentAuditBatch, AuditAck], error)
+	// Where each device key is used from, hour by hour, for leak detection.
+	ReportDeviceSources(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[DeviceSourceBatch, DeviceSourceAck], error)
 }
 
 type agentControlClient struct {
@@ -233,6 +236,19 @@ func (c *agentControlClient) ReportAudit(ctx context.Context, opts ...grpc.CallO
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AgentControl_ReportAuditClient = grpc.BidiStreamingClient[AgentAuditBatch, AuditAck]
 
+func (c *agentControlClient) ReportDeviceSources(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[DeviceSourceBatch, DeviceSourceAck], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &AgentControl_ServiceDesc.Streams[4], AgentControl_ReportDeviceSources_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[DeviceSourceBatch, DeviceSourceAck]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AgentControl_ReportDeviceSourcesClient = grpc.BidiStreamingClient[DeviceSourceBatch, DeviceSourceAck]
+
 // AgentControlServer is the server API for AgentControl service.
 // All implementations must embed UnimplementedAgentControlServer
 // for forward compatibility.
@@ -247,6 +263,8 @@ type AgentControlServer interface {
 	// acknowledged after it is stored; the Agent trims its queue only then.
 	ReportUsage(grpc.BidiStreamingServer[UsageSnapshotBatch, UsageAck]) error
 	ReportAudit(grpc.BidiStreamingServer[AgentAuditBatch, AuditAck]) error
+	// Where each device key is used from, hour by hour, for leak detection.
+	ReportDeviceSources(grpc.BidiStreamingServer[DeviceSourceBatch, DeviceSourceAck]) error
 	mustEmbedUnimplementedAgentControlServer()
 }
 
@@ -271,6 +289,9 @@ func (UnimplementedAgentControlServer) ReportUsage(grpc.BidiStreamingServer[Usag
 }
 func (UnimplementedAgentControlServer) ReportAudit(grpc.BidiStreamingServer[AgentAuditBatch, AuditAck]) error {
 	return status.Errorf(codes.Unimplemented, "method ReportAudit not implemented")
+}
+func (UnimplementedAgentControlServer) ReportDeviceSources(grpc.BidiStreamingServer[DeviceSourceBatch, DeviceSourceAck]) error {
+	return status.Errorf(codes.Unimplemented, "method ReportDeviceSources not implemented")
 }
 func (UnimplementedAgentControlServer) mustEmbedUnimplementedAgentControlServer() {}
 func (UnimplementedAgentControlServer) testEmbeddedByValue()                      {}
@@ -343,6 +364,13 @@ func _AgentControl_ReportAudit_Handler(srv interface{}, stream grpc.ServerStream
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AgentControl_ReportAuditServer = grpc.BidiStreamingServer[AgentAuditBatch, AuditAck]
 
+func _AgentControl_ReportDeviceSources_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(AgentControlServer).ReportDeviceSources(&grpc.GenericServerStream[DeviceSourceBatch, DeviceSourceAck]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AgentControl_ReportDeviceSourcesServer = grpc.BidiStreamingServer[DeviceSourceBatch, DeviceSourceAck]
+
 // AgentControl_ServiceDesc is the grpc.ServiceDesc for AgentControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -376,6 +404,12 @@ var AgentControl_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "ReportAudit",
 			Handler:       _AgentControl_ReportAudit_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "ReportDeviceSources",
+			Handler:       _AgentControl_ReportDeviceSources_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
 		},

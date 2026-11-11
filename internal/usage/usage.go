@@ -28,6 +28,7 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/auditlog"
 	"github.com/packet-boats/catboat-agent/internal/clock"
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
+	"github.com/packet-boats/catboat-agent/internal/sources"
 	"github.com/packet-boats/catboat-agent/internal/state"
 )
 
@@ -48,9 +49,12 @@ type Engine interface {
 }
 
 type Service struct {
-	StateDir   string
-	Log        *slog.Logger
-	Audit      *auditlog.Log
+	StateDir string
+	Log      *slog.Logger
+	Audit    *auditlog.Log
+	// Sources totals where each device key's connections come from; nil
+	// records nothing.
+	Sources    *sources.Log
 	Interfaces []string // hop_interface meters; empty: every interface except lo
 	// Chaos makes the reporter shuffle and repeat batches (lab tests only).
 	Chaos bool

@@ -87,10 +87,11 @@ func (a *Agent) cleanupRefused() {
 // cleanup deletes the state directory's contents, which is everything
 // Catboat put on the Host but the Agent's program and service files: the
 // engine binaries, configurations and log, the certificates and keys, the
-// usage and audit queues, and the Agent's identity and enrollment. The
-// engine is stopped first. The marker stays.
+// usage, audit and device source queues, and the Agent's identity and
+// enrollment. The engine is stopped first. The marker stays.
 func (a *Agent) cleanup() error {
 	a.audit.Close()
+	a.sources.Close()
 	a.latency.Close()
 	marker := filepath.Join(a.StateDir, Marker)
 	if err := os.WriteFile(marker, []byte(fmt.Sprintf("host %s removed from Catboat at %s\n", a.enr.HostID, time.Now().UTC().Format(time.RFC3339))), 0o600); err != nil {

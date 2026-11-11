@@ -35,6 +35,8 @@ service AgentControl {
   // acknowledged after it is stored; the Agent trims its queue only then.
   rpc ReportUsage(stream UsageSnapshotBatch) returns (stream UsageAck);
   rpc ReportAudit(stream AgentAuditBatch) returns (stream AuditAck);
+  // Where each device key is used from, hour by hour, for leak detection.
+  rpc ReportDeviceSources(stream DeviceSourceBatch) returns (stream DeviceSourceAck);
 }
 
 message EnrollRequest {
@@ -856,6 +858,31 @@ message AgentAuditEvent {
 }
 
 message AuditAck {
+  uint64 acked_through_sequence = 1;
+}
+
+message DeviceSourceBatch {
+  repeated DeviceSourceHour hours = 1;
+}
+
+// DeviceSourceHour is what one device key did from one source address on
+// this Host's entries in one UTC hour, so far. Within the hour the totals
+// only grow, so a later record for the same (credential_id, hour, source)
+// replaces an earlier one, and the control plane keeps the larger totals:
+// resends and reordering are harmless.
+message DeviceSourceHour {
+  uint64 sequence = 1;                       // the Agent's queue order; acknowledged through the highest stored
+  string credential_id = 2;
+  google.protobuf.Timestamp hour = 3;        // start of the UTC hour
+  string source = 4;                         // the address the entry saw, without port; IPv4-mapped IPv6 as IPv4
+  uint32 connections = 5;                    // connections opened from it in the hour
+  int64 bytes = 6;                           // both directions, moved in the hour
+  // Bit m is set when the source opened a connection or moved bytes in
+  // minute m of the hour (bit 0 is the first minute).
+  fixed64 active_minutes = 7;
+}
+
+message DeviceSourceAck {
   uint64 acked_through_sequence = 1;
 }
 

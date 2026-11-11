@@ -15,6 +15,7 @@ import (
 	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
 	"github.com/packet-boats/catboat-agent/internal/auditlog"
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
+	"github.com/packet-boats/catboat-agent/internal/sources"
 )
 
 type fakeEngine struct{ resyncs int }
@@ -287,5 +288,49 @@ func TestSourceKey(t *testing.T) {
 		if got := sourceKey(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}
+	}
+}
+
+// Device connections on an entry count towards the device's sources;
+// connections on other inbounds, and connections listed again after the
+// stream restarted, are not opened again.
+func TestDeviceSources(t *testing.T) {
+	s, _ := newService(t)
+	s.Sources = &sources.Log{Dir: s.StateDir, Log: s.Log}
+	tr := s.trk
+	tr.conns, tr.routes = map[string]*conn{}, map[string]string{"in-1": "r1", "link-1": "r1"}
+	tr.ingress = map[string]bool{"in-1": true, "link-1": false}
+	tr.subscribed = time.Now().Add(-time.Minute)
+	info := func(id, inbound, user, src string, created time.Time, down int64) *singbox.ConnInfo {
+		return &singbox.ConnInfo{ID: id, Inbound: inbound, User: user, Source: src, CreatedAt: created.UnixMilli(), DownlinkTotal: down}
+	}
+	now := time.Now()
+	tr.event(singbox.ConnEvent{Type: 0, ID: "c1", Conn: info("c1", "in-1", "dev", "[::ffff:198.51.100.1]:5000", now, 0)})
+	tr.event(singbox.ConnEvent{Type: 1, ID: "c1", DownDelta: 100})
+	tr.event(singbox.ConnEvent{Type: 2, ID: "c1", Conn: info("c1", "in-1", "dev", "[::ffff:198.51.100.1]:5000", now, 600)})
+	// Listed again after a restart of the stream: open before it.
+	tr.event(singbox.ConnEvent{Type: 0, ID: "c2", Conn: info("c2", "in-1", "dev", "203.0.113.9:7000", now.Add(-time.Hour), 5000)})
+	tr.event(singbox.ConnEvent{Type: 1, ID: "c2", UpDelta: 40})
+	// A link between Hosts, and a connection with no device.
+	tr.event(singbox.ConnEvent{Type: 0, ID: "c3", Conn: info("c3", "link-1", "dev", "192.0.2.1:9000", now, 0)})
+	tr.event(singbox.ConnEvent{Type: 1, ID: "c3", DownDelta: 70})
+	tr.event(singbox.ConnEvent{Type: 0, ID: "c4", Conn: info("c4", "in-1", "", "192.0.2.2:9000", now, 0)})
+	tr.event(singbox.ConnEvent{Type: 1, ID: "c4", DownDelta: 70})
+	s.Sources.Tick(time.Now())
+	type total struct {
+		conns uint32
+		bytes int64
+	}
+	got := map[string]total{}
+	for _, r := range s.Sources.Pending(10) {
+		if r.Credential != "dev" || r.Minutes == 0 {
+			t.Fatalf("record %+v", r)
+		}
+		g := got[r.Source]
+		got[r.Source] = total{g.conns + r.Connections, g.bytes + r.Bytes}
+	}
+	want := map[string]total{"198.51.100.1": {1, 600}, "203.0.113.9": {0, 40}}
+	if len(got) != len(want) || got["198.51.100.1"] != want["198.51.100.1"] || got["203.0.113.9"] != want["203.0.113.9"] {
+		t.Fatalf("sources %v, want %v", got, want)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/packet-boats/catboat-agent/internal/clock"
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 )
 
@@ -34,6 +35,8 @@ type tracker struct {
 	// until they are audited.
 	guards   map[string]singbox.FallbackGuard
 	fallback map[string]*fallbackClosings
+	// subscribed is when the connection stream was last subscribed to.
+	subscribed time.Time
 }
 
 // fallbackClosings are a route's fallback connections closed since its
@@ -54,7 +57,8 @@ var fallbackAuditEvery = time.Minute
 
 type conn struct {
 	info singbox.ConnInfo
-	src  string // address, or /64 for IPv6
+	src  string     // address, or /64 for IPv6
+	addr netip.Addr // the source address, for device sources
 	seen time.Time
 	// counted is the connection's total that budgets already saw: its
 	// total when it was listed, plus every update since. at is when that
@@ -110,6 +114,9 @@ func (t *tracker) restart(v singbox.View) {
 
 func (t *tracker) follow(ctx context.Context, api singbox.API) {
 	for ctx.Err() == nil {
+		t.mu.Lock()
+		t.subscribed = time.Now()
+		t.mu.Unlock()
 		err := api.SubscribeConnections(ctx, time.Second, t.event, t.reset)
 		if ctx.Err() != nil {
 			return
@@ -127,24 +134,34 @@ func (t *tracker) follow(ctx context.Context, api singbox.API) {
 func (t *tracker) reset() {
 	t.mu.Lock()
 	t.conns = map[string]*conn{}
+	t.subscribed = time.Now() // the listing that follows was counted
 	t.mu.Unlock()
 }
 
 func sourceKey(addr string) string {
-	ap, err := netip.ParseAddrPort(addr)
-	if err != nil {
-		a, err := netip.ParseAddr(addr)
-		if err != nil {
-			return addr
-		}
-		ap = netip.AddrPortFrom(a, 0)
+	a := sourceAddr(addr)
+	if !a.IsValid() {
+		return addr
 	}
-	a := ap.Addr().Unmap()
 	if a.Is6() {
 		p, _ := a.Prefix(64)
 		return p.String()
 	}
 	return a.String()
+}
+
+// sourceAddr is a connection's source address without its port, IPv4
+// mapped addresses as IPv4.
+func sourceAddr(addr string) netip.Addr {
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil {
+		a, err := netip.ParseAddr(addr)
+		if err != nil {
+			return netip.Addr{}
+		}
+		return a.Unmap()
+	}
+	return ap.Addr().Unmap()
 }
 
 func (t *tracker) event(ev singbox.ConnEvent) {
@@ -159,12 +176,19 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 			return
 		}
 		now := time.Now()
-		c := &conn{info: *ev.Conn, src: sourceKey(ev.Conn.Source), seen: now, counted: ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal, at: now}
+		c := &conn{info: *ev.Conn, src: sourceKey(ev.Conn.Source), addr: sourceAddr(ev.Conn.Source), seen: now,
+			counted: ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal, at: now}
 		t.conns[ev.ID] = c
 		check := t.ingress[c.info.Inbound] && c.info.User != ""
+		fresh := t.subscribed.Add(-2 * time.Second).UnixMilli()
 		t.guardLocked(ev.ID, c)
 		t.mu.Unlock()
 		if check {
+			// A connection listed again after the stream restarted was
+			// counted when it opened.
+			if c.info.CreatedAt == 0 || c.info.CreatedAt >= fresh {
+				t.svc.Sources.Opened(c.info.User, c.addr, clock.Now())
+			}
 			t.checkSources(c.info.User)
 		}
 	case 1: // update
@@ -173,8 +197,9 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 		c := t.conns[ev.ID]
 		var user, route string
 		var from time.Time
+		var addr netip.Addr
 		if c != nil && t.ingress[c.info.Inbound] {
-			user, route, from = c.info.User, t.routes[c.info.Inbound], c.at
+			user, route, from, addr = c.info.User, t.routes[c.info.Inbound], c.at, c.addr
 			c.counted += ev.UpDelta + ev.DownDelta
 			c.at = now
 		} else if c != nil {
@@ -184,6 +209,7 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 		t.mu.Unlock()
 		if user != "" {
 			t.svc.eventBytes(user, route, ev.UpDelta+ev.DownDelta, from, now)
+			t.svc.Sources.Moved(user, addr, ev.UpDelta+ev.DownDelta, clock.Now())
 		}
 	case 2: // closed
 		// A connection that ends between two updates would otherwise reach
@@ -196,13 +222,15 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 		var user, route string
 		var rest int64
 		var from time.Time
+		var addr netip.Addr
 		if c != nil && ev.Conn != nil && t.ingress[c.info.Inbound] {
-			user, route, from = c.info.User, t.routes[c.info.Inbound], c.at
+			user, route, from, addr = c.info.User, t.routes[c.info.Inbound], c.at, c.addr
 			rest = ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal - c.counted
 		}
 		t.mu.Unlock()
 		if user != "" && rest > 0 {
 			t.svc.eventBytes(user, route, rest, from, now)
+			t.svc.Sources.Moved(user, addr, rest, clock.Now())
 		}
 	}
 }

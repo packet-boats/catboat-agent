@@ -273,6 +273,19 @@ route is healthy, degraded, down or unknown, and sends the alerts. The Agent
 never changes a route on its own. The checks' bytes through the route are
 metered as probe traffic, never against a subscriber.
 
+## Device sources
+
+For leak detection, the Agent totals, for each device key and UTC hour, the
+addresses its connections on the Host's entries came from: the connections
+each opened, the bytes they moved and the minutes they carried traffic. It
+records at most 64 addresses per key and hour. The current and the previous
+hour are kept in `device-sources.json` in the state directory, readable by
+root only, and changes go to the control plane every five minutes, within a
+minute of a new address and when the hour ends, on their own stream. While the
+control plane can't be reached they wait in the file, up to 50,000 records and
+seven days. The Agent never looks the addresses up anywhere; the control plane
+does that with its own IP databases.
+
 ## Layout
 
 | Path | What |
@@ -289,6 +302,7 @@ metered as probe traffic, never against a subscriber.
 | `internal/probe` | SOCKS5, path, REALITY site and exit (UDP and IPv6) probes, and the segment checks (TCP, TLS, QUIC, SOCKS5 sign-in) |
 | `internal/latency` | the latency responder and the round trips to Hosts and Nodes |
 | `internal/health` | the route checks: rounds, counts and reports |
+| `internal/sources` | each device key's source addresses per hour, queued on disk and reported |
 | `internal/sysstat` | CPU, load, memory, disk and uptime for the heartbeat |
 | `packaging` | the Agent's systemd unit and OpenRC service, also as Go strings for the control plane's install script |
 | `test/distros` | the driver tests and install steps on several distributions, and on Alpine |

@@ -39,6 +39,7 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/latency"
 	"github.com/packet-boats/catboat-agent/internal/probe"
 	"github.com/packet-boats/catboat-agent/internal/selfupdate"
+	"github.com/packet-boats/catboat-agent/internal/sources"
 	"github.com/packet-boats/catboat-agent/internal/state"
 	"github.com/packet-boats/catboat-agent/internal/sysstat"
 	"github.com/packet-boats/catboat-agent/internal/usage"
@@ -50,7 +51,7 @@ var HeartbeatInterval = 15 * time.Second
 
 // capabilities are the controller messages this Agent handles.
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
-	"budgets", "policy", "close", "report_usage", "report_audit", "max_ips", "controller_term", "endpoints",
+	"budgets", "policy", "close", "report_usage", "report_audit", "report_device_sources", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
 	"rollback_agent", "route_health"}
 
@@ -91,6 +92,7 @@ type Agent struct {
 	usage   *usage.Service
 	sys     sysstat.Reader // CPU, memory and disk for the heartbeat
 	audit   *auditlog.Log
+	sources *sources.Log
 	// reconnect is set when a session ends on purpose, after a renewal.
 	reconnect atomic.Bool
 	probeMu   sync.Mutex
@@ -153,6 +155,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	a.audit = &auditlog.Log{Dir: a.StateDir, Log: a.Log}
+	a.sources = &sources.Log{Dir: a.StateDir, Log: a.Log}
 	a.latency = &latency.Responder{Log: a.Log, Source: a.SourceAddress}
 	defer a.latency.Close()
 	a.health = &health.Runner{StateDir: a.StateDir, Source: a.SourceAddress, CA: a.ca, Log: a.Log,
@@ -162,7 +165,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.health.Load(); err != nil {
 		a.Log.Warn("route checks not loaded; they come again when the control plane connects", "err", err)
 	}
-	a.usage = &usage.Service{StateDir: a.StateDir, Log: a.Log, Audit: a.audit, Interfaces: a.MeterInterfaces, Chaos: a.ChaosUsage}
+	a.usage = &usage.Service{StateDir: a.StateDir, Log: a.Log, Audit: a.audit, Sources: a.sources, Interfaces: a.MeterInterfaces,
+		Chaos: a.ChaosUsage}
 	a.driver = &singbox.Driver{StateDir: a.StateDir, Log: a.Log, Hooks: a.usage, User: a.EngineUser}
 	if a.EngineSystemd {
 		id := strings.ReplaceAll(a.enr.HostID, "-", "")
@@ -189,6 +193,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.startProbation(ctx)
 
 	go a.usage.Run(ctx)
+	go a.sources.Run(ctx)
 	// Route checks run whether or not the control plane is reachable.
 	go a.health.Run(ctx)
 
@@ -348,6 +353,7 @@ func (a *Agent) session(ctx context.Context, server string) error {
 	a.reportUpgrade()
 	go a.report(sctx, "usage", func() error { return a.usage.Report(sctx, client) })
 	go a.report(sctx, "audit", func() error { return a.audit.Report(sctx, client) })
+	go a.report(sctx, "device sources", func() error { return a.sources.Report(sctx, client) })
 	go func() {
 		t := time.NewTicker(HeartbeatInterval)
 		defer t.Stop()
