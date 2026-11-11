@@ -184,12 +184,13 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 		t.guardLocked(ev.ID, c)
 		t.mu.Unlock()
 		if check {
+			dev := device(c.info.User)
 			// A connection listed again after the stream restarted was
 			// counted when it opened.
 			if c.info.CreatedAt == 0 || c.info.CreatedAt >= fresh {
-				t.svc.Sources.Opened(c.info.User, c.addr, clock.Now())
+				t.svc.Sources.Opened(dev, c.addr, clock.Now())
 			}
-			t.checkSources(c.info.User)
+			t.checkSources(dev)
 		}
 	case 1: // update
 		now := time.Now()
@@ -199,7 +200,7 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 		var from time.Time
 		var addr netip.Addr
 		if c != nil && t.ingress[c.info.Inbound] {
-			user, route, from, addr = c.info.User, t.routes[c.info.Inbound], c.at, c.addr
+			user, route, from, addr = device(c.info.User), t.routes[c.info.Inbound], c.at, c.addr
 			c.counted += ev.UpDelta + ev.DownDelta
 			c.at = now
 		} else if c != nil {
@@ -224,7 +225,7 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 		var from time.Time
 		var addr netip.Addr
 		if c != nil && ev.Conn != nil && t.ingress[c.info.Inbound] {
-			user, route, from, addr = c.info.User, t.routes[c.info.Inbound], c.at, c.addr
+			user, route, from, addr = device(c.info.User), t.routes[c.info.Inbound], c.at, c.addr
 			rest = ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal - c.counted
 		}
 		t.mu.Unlock()
@@ -292,8 +293,9 @@ func (t *tracker) auditFallback(route string) {
 	t.svc.Audit.Add("reality.fallback.closed", "route_instance", route, "succeeded", "fallback_limit", payload)
 }
 
-// checkSources keeps a device within max_ips_per_device on this Host: the
-// sources that appeared last are closed, and each closing is audited.
+// checkSources keeps a device within max_ips_per_device on this Host, over
+// its key and its previous key: the sources that appeared last are closed,
+// and each closing is audited.
 func (t *tracker) checkSources(user string) {
 	limit := t.svc.maxIPs(user)
 	if limit == 0 {
@@ -307,7 +309,7 @@ func (t *tracker) checkSources(user string) {
 	}
 	by := map[string]*srcInfo{}
 	for id, c := range t.conns {
-		if c.info.User != user || !t.ingress[c.info.Inbound] {
+		if device(c.info.User) != user || !t.ingress[c.info.Inbound] {
 			continue
 		}
 		first := c.info.CreatedAt
@@ -359,21 +361,43 @@ func (t *tracker) checkSources(user string) {
 // returns how many it closed. A second pass a moment later catches
 // connections whose events had not arrived yet.
 func (t *tracker) closeUser(ctx context.Context, api singbox.API, tag, user string) int {
-	n := t.closeOnce(ctx, api, tag, user)
+	return t.closeMatching(ctx, api, tag, func(c *conn) bool { return c.info.User == user })
+}
+
+// closeDevice is closeUser for a device's key and its previous key.
+func (t *tracker) closeDevice(ctx context.Context, api singbox.API, tag, cred string) int {
+	return t.closeMatching(ctx, api, tag, func(c *conn) bool { return device(c.info.User) == cred })
+}
+
+// closeBefore closes the connections a device opened with its own engine
+// user before a time: after a grace ended, the ones that came with a key
+// older than the device's current one.
+func (t *tracker) closeBefore(ctx context.Context, api singbox.API, tag, cred string, before time.Time) int {
+	return t.closeOnce(ctx, api, tag, func(c *conn) bool {
+		first := c.info.CreatedAt
+		if first == 0 {
+			first = c.seen.UnixMilli()
+		}
+		return c.info.User == cred && first < before.UnixMilli()
+	})
+}
+
+func (t *tracker) closeMatching(ctx context.Context, api singbox.API, tag string, match func(*conn) bool) int {
+	n := t.closeOnce(ctx, api, tag, match)
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
 		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		t.closeOnce(cctx, api, tag, user)
+		t.closeOnce(cctx, api, tag, match)
 	}()
 	return n
 }
 
-func (t *tracker) closeOnce(ctx context.Context, api singbox.API, tag, user string) int {
+func (t *tracker) closeOnce(ctx context.Context, api singbox.API, tag string, match func(*conn) bool) int {
 	t.mu.Lock()
 	var ids []string
 	for id, c := range t.conns {
-		if c.info.Inbound == tag && c.info.User == user {
+		if c.info.Inbound == tag && match(c) {
 			ids = append(ids, id)
 		}
 	}
@@ -393,7 +417,8 @@ func (s *Service) maxIPs(cred string) uint32 {
 }
 
 // Close closes the open connections of the given devices on every ingress
-// inbound, and the given connections, on request of the control plane.
+// inbound, with their previous keys too, and the given connections, on
+// request of the control plane.
 func (s *Service) Close(ctx context.Context, creds, ids []string) (int, error) {
 	n := 0
 	err := s.engine.WithSSM(func(v singbox.View) error {
@@ -403,7 +428,7 @@ func (s *Service) Close(ctx context.Context, creds, ids []string) (int, error) {
 		for _, cred := range creds {
 			for _, in := range v.Release.ManagedInbounds {
 				if in.Ingress {
-					n += s.trk.closeUser(ctx, v.API, in.InboundTag, cred)
+					n += s.trk.closeDevice(ctx, v.API, in.InboundTag, cred)
 				}
 			}
 		}

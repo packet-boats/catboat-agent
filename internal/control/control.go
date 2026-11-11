@@ -53,7 +53,7 @@ var HeartbeatInterval = 15 * time.Second
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "report_device_sources", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
-	"rollback_agent", "route_health"}
+	"rollback_agent", "route_health", "previous_keys"}
 
 type Agent struct {
 	StateDir      string
@@ -873,11 +873,15 @@ func (a *Agent) prepare(ctx context.Context, p *agentv1.PrepareDeployment) *agen
 }
 
 // inboundUsers maps the names of an inbound's users to their credentials on
-// it.
+// it. On an ingress inbound, a device's previous key is a user of its own;
+// the usage service keeps it only while its grace lasts.
 func inboundUsers(in *agentv1.ManagedInbound) map[string]string {
 	users := map[string]string{}
 	for _, u := range in.Users {
 		users[u.Name] = credential(u.InboundCredentials, u.UserPsk, in.InboundTag)
+		if p := u.Previous; in.Ingress && p != nil {
+			users[usage.PreviousName(u.Name, p)] = credential(p.InboundCredentials, p.UserPsk, in.InboundTag)
+		}
 	}
 	return users
 }

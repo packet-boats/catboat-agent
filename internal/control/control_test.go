@@ -16,12 +16,14 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
 	"github.com/packet-boats/catboat-agent/internal/auditlog"
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 	"github.com/packet-boats/catboat-agent/internal/latency"
 	"github.com/packet-boats/catboat-agent/internal/state"
+	"github.com/packet-boats/catboat-agent/internal/usage"
 )
 
 func TestUnsupportedNamesTheField(t *testing.T) {
@@ -145,6 +147,20 @@ func TestInboundUsers(t *testing.T) {
 		if got[name] != cred {
 			t.Errorf("user %s: got %q, want %q", name, got[name], cred)
 		}
+	}
+
+	// A device's previous key is a user of its own on an ingress inbound,
+	// with its own credential there.
+	prev := &agentv1.PreviousKey{UserPsk: "b2xk", InboundCredentials: map[string]string{"vless-r1": "uuid-old:xtls-rprx-vision"},
+		Until: timestamppb.Now()}
+	in.Users[0].Previous = prev
+	if got := inboundUsers(in); len(got) != 3 {
+		t.Fatalf("not an ingress: %v", got)
+	}
+	in.Ingress = true
+	got = inboundUsers(in)
+	if pn := usage.PreviousName("a", prev); len(got) != 4 || got[pn] != "uuid-old:xtls-rprx-vision" || got["a"] != "uuid-a:xtls-rprx-vision" {
+		t.Fatalf("with a previous key: %v", got)
 	}
 }
 

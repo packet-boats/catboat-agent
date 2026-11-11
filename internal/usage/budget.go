@@ -228,7 +228,7 @@ func (s *Service) eventBytes(cred, route string, raw int64, from, to time.Time) 
 }
 
 // enforce re-evaluates the local policy and applies a change to the running
-// users at once.
+// users at once, and ends the graces of previous keys that ran out.
 func (s *Service) enforce(ctx context.Context) {
 	s.mu.Lock()
 	now := clock.Now()
@@ -237,7 +237,8 @@ func (s *Service) enforce(ctx context.Context) {
 		s.offlineChanged(now, s.offline(now))
 		s.save()
 	}
-	changed := len(nb) != len(s.blocked)
+	// A previous key whose grace ran out leaves the engine at the resync.
+	changed := s.endGraces(now) || len(nb) != len(s.blocked)
 	for cred, reason := range nb {
 		if s.blocked[cred] == reason {
 			continue
@@ -282,6 +283,7 @@ func (s *Service) enforce(ctx context.Context) {
 			s.Log.Warn("could not apply the local policy to the engine", "err", err)
 		}
 	}
+	s.closeEnded(ctx)
 	if (changed || low) && fn != nil {
 		fn(s.Status())
 	}

@@ -18,9 +18,12 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/sources"
 )
 
-type fakeEngine struct{ resyncs int }
+type fakeEngine struct {
+	resyncs int
+	view    singbox.View
+}
 
-func (f *fakeEngine) WithSSM(fn func(v singbox.View) error) error { return fn(singbox.View{}) }
+func (f *fakeEngine) WithSSM(fn func(v singbox.View) error) error { return fn(f.view) }
 func (f *fakeEngine) Resync(context.Context) error                { f.resyncs++; return nil }
 
 func newService(t *testing.T) (*Service, *fakeEngine) {

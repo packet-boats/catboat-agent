@@ -322,6 +322,21 @@ message ManagedUser {
   // "uuid:xtls-rprx-vision" with Vision) and VMess, "uuid:password" for
   // TUIC, and a password or key for the others.
   map<string, string> inbound_credentials = 5;
+  // previous is the device's key before a routine rotation, on ingress
+  // inbounds only; unset when there is none.
+  PreviousKey previous = 6;
+}
+
+// PreviousKey is a device's key before a routine rotation. The Agent accepts
+// it next to the new key until until, by its own clock, also while it is
+// offline, and counts what it carries as the same device: usage, budgets,
+// max_ips and device sources. Then it stops accepting it and closes the
+// device's connections that were opened with it. A ManagedUser that comes
+// without it ends the grace the same way at once.
+message PreviousKey {
+  string user_psk = 1;                       // as ManagedUser.user_psk
+  map<string, string> inbound_credentials = 2; // as ManagedUser.inbound_credentials
+  google.protobuf.Timestamp until = 3;
 }
 
 // PathCheck: dial the echo endpoint through a local probe inbound and compare

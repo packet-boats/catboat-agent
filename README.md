@@ -286,6 +286,20 @@ control plane can't be reached they wait in the file, up to 50,000 records and
 seven days. The Agent never looks the addresses up anywhere; the control plane
 does that with its own IP databases.
 
+## Previous keys
+
+When the control plane rotates a device's key routinely, it sends the
+device's old key along with the new one and the time the old key stops
+working, so a client keeps working until it updates. The Agent adds the old
+key to the engine as a second user named after the device and the key
+(`<device>~<digest>`), and counts everything it carries as the same device:
+usage, budgets, the limit on source addresses and the device sources. When
+the time comes, by the Host's own clock and also while the control plane
+can't be reached, or as soon as the control plane sends the device without
+it, the Agent removes the old key and closes the device's connections that
+were opened with it. A device that is blocked or removed at the Host loses
+both keys.
+
 ## Layout
 
 | Path | What |

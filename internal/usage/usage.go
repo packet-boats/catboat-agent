@@ -99,6 +99,9 @@ type persisted struct {
 	// plane acknowledged; FailClosed is whether the offline limit holds.
 	LastContact time.Time `json:"last_contact,omitzero"`
 	FailClosed  bool      `json:"fail_closed,omitempty"`
+	// Ending are graces that ended whose devices' older connections are
+	// still to be closed (grace.go).
+	Ending []graceEnd `json:"ending,omitempty"`
 }
 
 type source struct {
@@ -145,6 +148,7 @@ type policy struct {
 type meta struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	MaxIPs    uint32     `json:"max_ips,omitempty"`
+	Previous  *grace     `json:"previous,omitempty"` // the previous key after a routine rotation
 }
 
 func (s *Service) path() string { return filepath.Join(s.StateDir, "usage.json") }
@@ -369,8 +373,8 @@ func (s *Service) pollLocked(ctx context.Context, v singbox.View, boundary bool,
 				continue
 			}
 			s.recordIngress(r.in, u, started, v.Release.Revision, at, boundary)
-			seen[u.Username] = true
-			s.readAt[u.Username] = r.at
+			seen[device(u.Username)] = true
+			s.readAt[device(u.Username)] = r.at
 		}
 	}
 	for cred := range seen {
@@ -412,12 +416,12 @@ func (s *Service) recordIngress(in singbox.ManagedInbound, u singbox.SSMUser, st
 	src.CDown += cd
 	src.Seq++
 	s.st.Queue = append(s.st.Queue, snapshot{
-		MeterID: key, Class: "subscriber_ingress", Credential: u.Username, Route: in.RouteInstanceID,
+		MeterID: key, Class: "subscriber_ingress", Credential: device(u.Username), Route: in.RouteInstanceID,
 		Kind: "ssm-api", Instance: src.Instance, StartedAt: started, Seq: src.Seq, At: at,
 		Up: src.Up, Down: src.Down, CUp: src.CUp, CDown: src.CDown, PolicyRev: s.st.Policy.PolicyRev,
 		Revision: rev, Boundary: boundary,
 	})
-	s.addUsed(u.Username, at, cu+cd)
+	s.addUsed(device(u.Username), at, cu+cd)
 	s.compact()
 }
 
@@ -470,10 +474,19 @@ func (s *Service) Effective(in singbox.ManagedInbound, users map[string]string) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := clock.Now()
 	out := make(map[string]string, len(users))
 	for name, psk := range users {
-		if _, b := s.blocked[name]; b {
+		d := device(name)
+		if _, b := s.blocked[d]; b {
 			continue
+		}
+		if d != name {
+			// A previous key works while its grace lasts and the
+			// device has its new key here.
+			if _, ok := users[d]; !ok || !s.previousLive(name, now) {
+				continue
+			}
 		}
 		out[name] = psk
 	}
@@ -510,7 +523,7 @@ func (s *Service) AfterRemove(ctx context.Context, v singbox.View, in singbox.Ma
 		return
 	}
 	s.mu.Lock()
-	keep := s.blocked[name] == offlineReason
+	keep := s.blocked[device(name)] == offlineReason
 	s.mu.Unlock()
 	if keep {
 		return
@@ -540,15 +553,19 @@ func (s *Service) Started(v singbox.View) {
 
 // --- control plane input ---
 
-// SetUsers records the limits that came with a user set.
+// SetUsers records the limits and previous keys that came with a user set.
 func (s *Service) SetUsers(inbounds []*agentv1.ManagedInbound) {
 	s.mu.Lock()
+	now := clock.Now()
 	for _, in := range inbounds {
 		for _, u := range in.Users {
 			m := meta{MaxIPs: u.MaxIps}
 			if u.ExpiresAt != nil {
 				t := u.ExpiresAt.AsTime()
 				m.ExpiresAt = &t
+			}
+			if in.Ingress {
+				s.setPrevious(u.Name, u.Previous, &m, now)
 			}
 			s.st.Users[u.Name] = m
 		}
