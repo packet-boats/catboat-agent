@@ -803,7 +803,8 @@ message CertificateKeyReady {
 
 // InstallCertificate writes the chain, and in the shared mode the key, to
 // files only the engine's user can read; the engine reloads them without
-// dropping connections.
+// dropping connections. In the host_key mode the chain must be for a key
+// the Agent made for the certificate. The answer is ServedCertificates.
 message InstallCertificate {
   string certificate_id = 1;
   bytes chain_pem = 2;
@@ -812,14 +813,21 @@ message InstallCertificate {
   google.protobuf.Timestamp not_after = 5;
 }
 
+// ServedCertificates lists the certificates the Host has, each with the
+// chain the engine serves. The Agent sends it on its own after it
+// connects, so that a certificate renewed while the Host was offline is
+// installed then, and as the answer to InstallCertificate.
 message ServedCertificates {
   repeated ServedCertificate items = 1;
 }
 
 message ServedCertificate {
   string certificate_id = 1;
-  string serial = 2;
+  string serial = 2;                         // hex
   google.protobuf.Timestamp not_after = 3;
+  // In the answer to InstallCertificate: why it failed. The files in use
+  // stay, so serial is still the previous chain's, or empty for none.
+  string error_detail = 4;
 }
 
 message FetchArtifactRequest {

@@ -6,13 +6,21 @@ package control
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"log/slog"
+	"math/big"
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -189,10 +197,67 @@ func TestGenerateCertificateKey(t *testing.T) {
 	if r.GetResult() != agentv1.Result_RESULT_FAILED || r.ErrorDetail == "" || len(r.SpkiSha256) != 0 {
 		t.Errorf("a bad ID: %+v", r)
 	}
-	// Keys for a CSR come with ACME certificates, which this Agent does not do yet.
-	if u := gen(&agentv1.GenerateCertificateKey{CertificateId: id}).GetUnsupported(); u.GetFieldNumber() != 24 {
-		t.Errorf("a CSR request: %v, want unsupported field 24", u)
+
+	// A certificate a CA signs: the Agent answers with a CSR, and installs
+	// the chain the control plane sends back.
+	const caID = "7a1b2c3d-4e5f-4061-8273-8495a6b7c8d9"
+	r = gen(&agentv1.GenerateCertificateKey{CertificateId: caID, DnsNames: []string{"edge.example.com"}}).GetCertificateKey()
+	if r.GetResult() != agentv1.Result_RESULT_OK || len(r.CsrDer) == 0 || len(r.SpkiSha256) != 32 || len(r.CertificateDer) != 0 {
+		t.Fatalf("CSR: %+v", r)
 	}
+	csr, err := x509.ParseCertificateRequest(r.CsrDer)
+	if err != nil || csr.CheckSignature() != nil || !slices.Equal(csr.DNSNames, []string{"edge.example.com"}) {
+		t.Fatalf("CSR %v: %v", csr, err)
+	}
+	if sum := sha256.Sum256(csr.RawSubjectPublicKeyInfo); !bytes.Equal(sum[:], r.SpkiSha256) {
+		t.Error("spki_sha256 is not the CSR's")
+	}
+	chain, serial := signCSR(t, csr)
+	install := func(m *agentv1.InstallCertificate) []*agentv1.ServedCertificate {
+		return a.dispatch(context.Background(), &agentv1.ControllerEnvelope{OperationId: "op2",
+			Body: &agentv1.ControllerEnvelope_InstallCertificate{InstallCertificate: m}}).GetServedCertificates().GetItems()
+	}
+	served := install(&agentv1.InstallCertificate{CertificateId: caID, ChainPem: chain, Serial: strings.ToUpper("00" + serial)})
+	if len(served) != 2 || served[0].CertificateId != id || served[1].CertificateId != caID || served[1].Serial != serial || served[1].ErrorDetail != "" {
+		t.Fatalf("served after the install: %v", served)
+	}
+	// A serial that isn't the chain's is refused, and the item says why.
+	served = install(&agentv1.InstallCertificate{CertificateId: caID, ChainPem: chain, Serial: "ff"})
+	if served[1].Serial != serial || !strings.Contains(served[1].ErrorDetail, "not ff") {
+		t.Fatalf("wrong serial: %v", served)
+	}
+	// So is a chain for a key that isn't the Host's, on a certificate the
+	// Host has no files for.
+	const other = "8a1b2c3d-4e5f-4061-8273-8495a6b7c8d9"
+	served = install(&agentv1.InstallCertificate{CertificateId: other, ChainPem: chain})
+	if len(served) != 3 || served[2].CertificateId != other || served[2].Serial != "" || served[2].ErrorDetail == "" {
+		t.Fatalf("foreign chain: %v", served)
+	}
+}
+
+// signCSR signs a CSR with a throwaway CA and returns the chain, leaf
+// first, and the leaf's serial in hex.
+func signCSR(t *testing.T, csr *x509.CertificateRequest) ([]byte, string) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"}, IsCA: true, BasicConstraintsValid: true,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageCertSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, caKey.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ = x509.ParseCertificate(caDER)
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(0x1234abcd), DNSNames: csr.DNSNames, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(90 * 24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, ca, csr.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	return append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})...), "1234abcd"
 }
 
 // The control plane tells the Agent where to answer latency checks, then

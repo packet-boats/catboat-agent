@@ -5419,7 +5419,8 @@ func (x *CertificateKeyReady) GetErrorDetail() string {
 
 // InstallCertificate writes the chain, and in the shared mode the key, to
 // files only the engine's user can read; the engine reloads them without
-// dropping connections.
+// dropping connections. In the host_key mode the chain must be for a key
+// the Agent made for the certificate. The answer is ServedCertificates.
 type InstallCertificate struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	CertificateId       string                 `protobuf:"bytes,1,opt,name=certificate_id,json=certificateId,proto3" json:"certificate_id,omitempty"`
@@ -5496,6 +5497,10 @@ func (x *InstallCertificate) GetNotAfter() *timestamppb.Timestamp {
 	return nil
 }
 
+// ServedCertificates lists the certificates the Host has, each with the
+// chain the engine serves. The Agent sends it on its own after it
+// connects, so that a certificate renewed while the Host was offline is
+// installed then, and as the answer to InstallCertificate.
 type ServedCertificates struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Items         []*ServedCertificate   `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
@@ -5543,8 +5548,11 @@ func (x *ServedCertificates) GetItems() []*ServedCertificate {
 type ServedCertificate struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	CertificateId string                 `protobuf:"bytes,1,opt,name=certificate_id,json=certificateId,proto3" json:"certificate_id,omitempty"`
-	Serial        string                 `protobuf:"bytes,2,opt,name=serial,proto3" json:"serial,omitempty"`
+	Serial        string                 `protobuf:"bytes,2,opt,name=serial,proto3" json:"serial,omitempty"` // hex
 	NotAfter      *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
+	// In the answer to InstallCertificate: why it failed. The files in use
+	// stay, so serial is still the previous chain's, or empty for none.
+	ErrorDetail   string `protobuf:"bytes,4,opt,name=error_detail,json=errorDetail,proto3" json:"error_detail,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5598,6 +5606,13 @@ func (x *ServedCertificate) GetNotAfter() *timestamppb.Timestamp {
 		return x.NotAfter
 	}
 	return nil
+}
+
+func (x *ServedCertificate) GetErrorDetail() string {
+	if x != nil {
+		return x.ErrorDetail
+	}
+	return ""
 }
 
 type FetchArtifactRequest struct {
@@ -7192,11 +7207,12 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x06serial\x18\x04 \x01(\tR\x06serial\x127\n" +
 	"\tnot_after\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\"O\n" +
 	"\x12ServedCertificates\x129\n" +
-	"\x05items\x18\x01 \x03(\v2#.catboat.agent.v1.ServedCertificateR\x05items\"\x8b\x01\n" +
+	"\x05items\x18\x01 \x03(\v2#.catboat.agent.v1.ServedCertificateR\x05items\"\xae\x01\n" +
 	"\x11ServedCertificate\x12%\n" +
 	"\x0ecertificate_id\x18\x01 \x01(\tR\rcertificateId\x12\x16\n" +
 	"\x06serial\x18\x02 \x01(\tR\x06serial\x127\n" +
-	"\tnot_after\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\"B\n" +
+	"\tnot_after\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\x12!\n" +
+	"\ferror_detail\x18\x04 \x01(\tR\verrorDetail\"B\n" +
 	"\x14FetchArtifactRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06sha256\x18\x02 \x01(\tR\x06sha256\"Z\n" +

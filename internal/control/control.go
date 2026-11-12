@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"math/rand/v2"
 	"net"
 	"slices"
@@ -53,7 +54,7 @@ var HeartbeatInterval = 15 * time.Second
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "report_device_sources", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
-	"rollback_agent", "route_health", "previous_keys", "ipv6"}
+	"rollback_agent", "route_health", "previous_keys", "ipv6", "issued_certificates"}
 
 type Agent struct {
 	StateDir      string
@@ -351,6 +352,7 @@ func (a *Agent) session(ctx context.Context, server string) error {
 		return err
 	}
 	a.reportUpgrade()
+	a.reportCertificates()
 	go a.report(sctx, "usage", func() error { return a.usage.Report(sctx, client) })
 	go a.report(sctx, "audit", func() error { return a.audit.Report(sctx, client) })
 	go a.report(sctx, "device sources", func() error { return a.sources.Report(sctx, client) })
@@ -736,9 +738,11 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 		return nil
 	case *agentv1.ControllerEnvelope_GenerateCertificateKey:
 		if !b.GenerateCertificateKey.SelfSigned {
-			return unsupported(msg) // keys for a CSR come with ACME certificates
+			return a.certificateRequest(b.GenerateCertificateKey)
 		}
 		return a.selfSigned(b.GenerateCertificateKey)
+	case *agentv1.ControllerEnvelope_InstallCertificate:
+		return a.installCertificate(b.InstallCertificate)
 	case *agentv1.ControllerEnvelope_Decommission:
 		return a.decommission(ctx, b.Decommission)
 	case *agentv1.ControllerEnvelope_UpgradeAgent, *agentv1.ControllerEnvelope_RollbackAgent:
@@ -784,6 +788,79 @@ func (a *Agent) selfSigned(m *agentv1.GenerateCertificateKey) *agentv1.AgentEnve
 		a.Log.Info("self-signed certificate ready", "certificate", m.CertificateId, "spki_sha256", hex.EncodeToString(c.SPKISHA256[:]))
 	}
 	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_CertificateKey{CertificateKey: ready}}
+}
+
+// certificateRequest makes, or keeps, the key of a certificate a CA will
+// sign, and returns its CSR. The key stays on the Host.
+func (a *Agent) certificateRequest(m *agentv1.GenerateCertificateKey) *agentv1.AgentEnvelope {
+	ready := &agentv1.CertificateKeyReady{CertificateId: m.CertificateId, Result: agentv1.Result_RESULT_OK}
+	csr, spki, err := a.driver.CertificateRequest(m.CertificateId, m.KeyType, m.DnsNames, m.RotateKey)
+	if err != nil {
+		ready.Result, ready.ErrorDetail = agentv1.Result_RESULT_FAILED, err.Error()
+		a.Log.Error("could not make a certificate request", "certificate", m.CertificateId, "err", err)
+	} else {
+		ready.CsrDer, ready.SpkiSha256 = csr, spki[:]
+		a.Log.Info("certificate request ready", "certificate", m.CertificateId, "names", m.DnsNames, "new_key", m.RotateKey,
+			"spki_sha256", hex.EncodeToString(spki[:]))
+	}
+	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_CertificateKey{CertificateKey: ready}}
+}
+
+// installCertificate installs a chain a CA signed, and answers with every
+// certificate the Host has; a failure is reported on the certificate's
+// item, and the files in use stay.
+func (a *Agent) installCertificate(m *agentv1.InstallCertificate) *agentv1.AgentEnvelope {
+	got, err := a.driver.InstallCertificate(m.CertificateId, m.ChainPem, m.SharedPrivateKeyPem)
+	if err == nil && m.Serial != "" && !sameSerial(m.Serial, got.Serial) {
+		err = fmt.Errorf("the chain's serial is %s, not %s", got.Serial, m.Serial)
+	}
+	if err != nil {
+		a.Log.Error("could not install a certificate", "certificate", m.CertificateId, "err", err)
+	} else {
+		a.Log.Info("certificate installed", "certificate", m.CertificateId, "serial", got.Serial, "not_after", got.NotAfter.UTC())
+	}
+	env := a.servedCertificates()
+	if err != nil {
+		items := env.GetServedCertificates().Items
+		i := slices.IndexFunc(items, func(s *agentv1.ServedCertificate) bool { return s.CertificateId == m.CertificateId })
+		if i < 0 {
+			items = append(items, &agentv1.ServedCertificate{CertificateId: m.CertificateId})
+			i = len(items) - 1
+		}
+		items[i].ErrorDetail = err.Error()
+		env.GetServedCertificates().Items = items
+	}
+	return env
+}
+
+// servedCertificates lists the certificates the engine can serve.
+func (a *Agent) servedCertificates() *agentv1.AgentEnvelope {
+	list, err := a.driver.ServedCertificates()
+	if err != nil {
+		a.Log.Warn("could not list the certificates", "err", err)
+	}
+	out := &agentv1.ServedCertificates{}
+	for _, c := range list {
+		out.Items = append(out.Items, &agentv1.ServedCertificate{CertificateId: c.ID, Serial: c.Serial, NotAfter: timestamppb.New(c.NotAfter)})
+	}
+	return &agentv1.AgentEnvelope{Body: &agentv1.AgentEnvelope_ServedCertificates{ServedCertificates: out}}
+}
+
+// reportCertificates tells a control plane the Agent just connected to
+// which certificates it has, so that one renewed while the Host was
+// offline is sent now.
+func (a *Agent) reportCertificates() {
+	if err := a.send(a.servedCertificates()); err != nil {
+		a.Log.Warn("could not report the certificates", "err", err)
+	}
+}
+
+// sameSerial compares two hex serial numbers, whatever their case and
+// leading zeros.
+func sameSerial(a, b string) bool {
+	x, ok1 := new(big.Int).SetString(a, 16)
+	y, ok2 := new(big.Int).SetString(b, 16)
+	return ok1 && ok2 && x.Cmp(y) == 0
 }
 
 // unsupported answers a message this Agent does not handle, so that the
