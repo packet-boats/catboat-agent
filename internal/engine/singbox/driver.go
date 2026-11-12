@@ -223,7 +223,11 @@ func (d *Driver) check(ctx context.Context, version, path string) error {
 }
 
 // checkPorts makes sure every port the new config listens on is either free
-// or held by the running engine (which will release it on switch).
+// or held by the running engine (which will release it on switch). A port
+// the engine holds counts as held whatever address it listens on: the
+// wildcard and a specific address on the same port conflict, and the
+// restart frees both. If some other process holds the new address, the new
+// release does not come up and last-known-good comes back.
 func (d *Driver) checkPorts(config []byte) error {
 	d.mu.Lock()
 	var held map[string]bool
@@ -231,16 +235,16 @@ func (d *Driver) checkPorts(config []byte) error {
 		if b, err := os.ReadFile(filepath.Join(d.currentLink(), "config.json")); err == nil {
 			held = map[string]bool{}
 			for _, p := range listenPorts(b) {
-				held["tcp "+p] = true
+				held["tcp "+portOf(p)] = true
 			}
 			for _, p := range udpPorts(b) {
-				held["udp "+p] = true
+				held["udp "+portOf(p)] = true
 			}
 		}
 	}
 	d.mu.Unlock()
 	for _, addr := range listenPorts(config) {
-		if held["tcp "+addr] {
+		if held["tcp "+portOf(addr)] {
 			continue
 		}
 		l, err := net.Listen("tcp", addr)
@@ -250,7 +254,7 @@ func (d *Driver) checkPorts(config []byte) error {
 		l.Close()
 	}
 	for _, addr := range udpPorts(config) {
-		if held["udp "+addr] {
+		if held["udp "+portOf(addr)] {
 			continue
 		}
 		l, err := net.ListenPacket("udp", addr)
@@ -1224,6 +1228,15 @@ func listenPorts(config []byte) []string {
 		}
 	}
 	return out
+}
+
+// portOf is the port of a host:port address.
+func portOf(addr string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return port
 }
 
 // udpPorts are the addresses of the inbounds that listen on UDP only.

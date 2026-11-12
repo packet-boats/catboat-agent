@@ -72,9 +72,13 @@ func freePort(t *testing.T) int {
 }
 
 func config(port int) []byte {
+	return configOn("127.0.0.1", port)
+}
+
+func configOn(listen string, port int) []byte {
 	return []byte(fmt.Sprintf(`{"log":{"level":"warn"},
-"inbounds":[{"type":"mixed","tag":"in","listen":"127.0.0.1","listen_port":%d}],
-"route":{"rules":[{"network":["tcp","udp"],"action":"reject"}]}}`, port))
+"inbounds":[{"type":"mixed","tag":"in","listen":%q,"listen_port":%d}],
+"route":{"rules":[{"network":["tcp","udp"],"action":"reject"}]}}`, listen, port))
 }
 
 func release(rev uint64, version string, cfg []byte) Release {
@@ -222,6 +226,19 @@ func TestDriverRollbackAfterActivate(t *testing.T) {
 	}
 	if err := d.Commit(2); code(err) != "not_running" {
 		t.Fatalf("commit of a rolled back revision: got %v", err)
+	}
+}
+
+// An inbound can move to another address on the same port. The new address
+// conflicts with the one the engine listens on now, but the restart frees it.
+func TestDriverMovesListenAddress(t *testing.T) {
+	d, v := testDriver(t)
+	p := freePort(t)
+	cfg1, cfg2 := configOn("127.0.0.1", p), configOn("0.0.0.0", p)
+	deploy(t, d, release(1, v, cfg1), cfg1)
+	deploy(t, d, release(2, v, cfg2), cfg2)
+	if runningRevision(d) != 2 || !listening(p) {
+		t.Fatal("revision 2 is not serving")
 	}
 }
 
