@@ -152,7 +152,13 @@ func TestDriverInvalidConfigKeepsRunning(t *testing.T) {
 	}
 
 	wrong := release(3, v, cfg1)
-	wrong.ConfigDigest = "00" + wrong.ConfigDigest[2:]
+	// Change the first digit: writing "00" over the first two left the digest
+	// as it was for the ports whose digest starts with 00.
+	flip := "0"
+	if wrong.ConfigDigest[0] == '0' {
+		flip = "1"
+	}
+	wrong.ConfigDigest = flip + wrong.ConfigDigest[1:]
 	if err := d.Prepare(context.Background(), wrong, cfg1); code(err) != "config_digest_mismatch" {
 		t.Fatalf("prepare with a wrong digest: got %v", err)
 	}
