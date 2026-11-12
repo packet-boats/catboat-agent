@@ -39,7 +39,7 @@ func TestResponderAndMeasure(t *testing.T) {
 	defer r.Close()
 	port := freePort(t)
 	token := []byte("tok")
-	if err := r.Configure(port, []string{"127.0.0.1"}, token); err != nil {
+	if err := r.Configure(port, []string{"127.0.0.1"}, token, ""); err != nil {
 		t.Fatal(err)
 	}
 	if p, on, err := r.Status(); p != port || !on || err != nil {
@@ -63,7 +63,7 @@ func TestResponderAndMeasure(t *testing.T) {
 	if res.Err != nil || res.UDPSent != 5 || res.UDPReceived != 0 {
 		t.Fatalf("wrong token: %+v", res)
 	}
-	if err := r.Configure(port, []string{"192.0.2.1"}, token); err != nil {
+	if err := r.Configure(port, []string{"192.0.2.1"}, token, ""); err != nil {
 		t.Fatal(err)
 	}
 	res = Measure(context.Background(), Target{Kind: "host", Address: addr, Token: token, TCPSamples: 1, UDPSamples: 5}, "")
@@ -72,10 +72,44 @@ func TestResponderAndMeasure(t *testing.T) {
 	}
 
 	// Stopped, nothing answers.
-	r.Configure(0, nil, nil)
+	r.Configure(0, nil, nil, "")
 	res = Measure(context.Background(), Target{Kind: "host", Address: addr, TCPSamples: 2, UDPSamples: 5}, "")
 	if res.Err == nil || len(res.RTTs) != 0 || res.UDPSent != 0 {
 		t.Fatalf("stopped: %+v", res)
+	}
+}
+
+// With a pinned source address the responder also listens on the stable
+// IPv6 address (127.0.0.2 stands in for it), and a check dials from the
+// source of the target's family.
+func TestResponderSecondAddress(t *testing.T) {
+	r := &Responder{Source: "127.0.0.1"}
+	defer r.Close()
+	port := freePort(t)
+	token := []byte("tok")
+	if err := r.Configure(port, []string{"127.0.0.1", "127.0.0.3"}, token, "127.0.0.2"); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"127.0.0.1", "127.0.0.2"} {
+		addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
+		res := Measure(context.Background(), Target{Kind: "host", Address: addr, Token: token, TCPSamples: 1, UDPSamples: 3}, "", "127.0.0.3")
+		if res.Err != nil || res.UDPReceived != 3 {
+			t.Fatalf("%s: %+v", host, res)
+		}
+	}
+	// The first source of the target's family is used: an IPv6 source
+	// doesn't stop the IPv4 one, and one not allowed gets no answer.
+	addr := net.JoinHostPort("127.0.0.2", strconv.Itoa(int(port)))
+	res := Measure(context.Background(), Target{Kind: "host", Address: addr, Token: token, TCPSamples: 1, UDPSamples: 3}, "2001:db8::1", "127.0.0.4")
+	if res.Err != nil || res.UDPReceived != 0 {
+		t.Fatalf("from a source not allowed: %+v", res)
+	}
+	// Without the second address it stops listening there.
+	if err := r.Configure(port, []string{"127.0.0.1"}, token, ""); err != nil {
+		t.Fatal(err)
+	}
+	if res := Measure(context.Background(), Target{Kind: "host", Address: addr, TCPSamples: 1}); res.Err == nil {
+		t.Fatalf("still listening on the second address: %+v", res)
 	}
 }
 
@@ -88,7 +122,7 @@ func TestResponderPortInUse(t *testing.T) {
 	r := &Responder{Source: "127.0.0.1"}
 	defer r.Close()
 	port := uint32(l.Addr().(*net.TCPAddr).Port)
-	if err := r.Configure(port, nil, nil); err == nil {
+	if err := r.Configure(port, nil, nil, ""); err == nil {
 		t.Fatal("listened on a port in use")
 	}
 	if p, on, err := r.Status(); p != port || on || err == nil {

@@ -53,7 +53,7 @@ var HeartbeatInterval = 15 * time.Second
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "report_device_sources", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
-	"rollback_agent", "route_health", "previous_keys"}
+	"rollback_agent", "route_health", "previous_keys", "ipv6"}
 
 type Agent struct {
 	StateDir      string
@@ -725,7 +725,7 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 		return nil
 	case *agentv1.ControllerEnvelope_LatencyResponder:
 		m := b.LatencyResponder
-		if err := a.latency.Configure(m.Port, m.Allow, m.Token); err != nil {
+		if err := a.latency.Configure(m.Port, m.Allow, m.Token, m.Ipv6Address); err != nil {
 			a.Log.Warn("can't answer latency checks", "port", m.Port, "err", err)
 		}
 		return nil
@@ -1015,7 +1015,7 @@ func (a *Agent) latencyProbes(ctx context.Context, targets []*agentv1.LatencyTar
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			r := latency.Measure(ctx, latency.Target{Kind: t.Kind, Address: t.Address, Token: t.Token, Username: t.Username, Password: t.Password,
-				TCPSamples: int(min(t.TcpSamples, 50)), UDPSamples: int(min(t.UdpSamples, 100))}, a.SourceAddress)
+				TCPSamples: int(min(t.TcpSamples, 50)), UDPSamples: int(min(t.UdpSamples, 100))}, t.SourceAddress, a.SourceAddress)
 			res := &agentv1.LatencyResult{TargetId: t.TargetId, Result: agentv1.Result_RESULT_OK, Family: r.Family,
 				RttP50Us: r.Percentile(.5).Microseconds(), RttP95Us: r.Percentile(.95).Microseconds(),
 				TcpSent: uint32(r.TCPSent), TcpOk: uint32(len(r.RTTs)), UdpSent: uint32(r.UDPSent), UdpReceived: uint32(r.UDPReceived),
@@ -1053,6 +1053,17 @@ func (a *Agent) hostProbes(ctx context.Context, p *agentv1.HostProbe) []*agentv1
 	}
 	if p.EchoUrl != "" {
 		add("ipv6_egress", probe.IPv6Egress(ctx, p.EchoUrl, a.ca, nil))
+	}
+	// What IPv6 entries and links need: the stable address, and that it
+	// reaches out unchanged and with large packets.
+	stable, err := probe.StableIPv6()
+	if err != nil {
+		add("ipv6_address", probe.Reach{Err: err})
+	} else {
+		add("ipv6_address", probe.Reach{Value: stable.String()})
+	}
+	if p.EchoUrl != "" {
+		add("ipv6_outbound", probe.IPv6Outbound(ctx, p.EchoUrl, a.ca, stable.Addr()))
 	}
 	a.Log.Info("checked this Host's reach as an exit", "results", len(results))
 	return results

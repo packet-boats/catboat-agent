@@ -34,16 +34,19 @@ type Responder struct {
 
 	mu    sync.Mutex
 	port  uint32
+	v6    string // the stable IPv6 address, also listened on with Source
 	allow map[netip.Addr]bool
 	token []byte
-	tcp   net.Listener
-	udp   net.PacketConn
+	tcp   []net.Listener
+	udp   []net.PacketConn
 	err   error
 }
 
 // Configure listens on port, or moves to it, and sets whom the responder
 // answers. Port 0 stops it. A listener that failed to start is tried again.
-func (r *Responder) Configure(port uint32, allow []string, token []byte) error {
+// With Source set, the responder listens there and, when v6 is set, on
+// that IPv6 address too; otherwise on every address.
+func (r *Responder) Configure(port uint32, allow []string, token []byte, v6 string) error {
 	set := map[netip.Addr]bool{}
 	for _, a := range allow {
 		if ip, err := netip.ParseAddr(a); err == nil {
@@ -53,31 +56,42 @@ func (r *Responder) Configure(port uint32, allow []string, token []byte) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.allow, r.token = set, slices.Clone(token)
-	if port == r.port && r.err == nil && (port == 0 || r.tcp != nil) {
+	if r.Source == "" {
+		v6 = ""
+	}
+	if port == r.port && v6 == r.v6 && r.err == nil && (port == 0 || len(r.tcp) > 0) {
 		return nil
 	}
 	r.stop()
-	r.port, r.err = port, nil
+	r.port, r.v6, r.err = port, v6, nil
 	if port == 0 {
 		return nil
 	}
-	addr := net.JoinHostPort(r.Source, strconv.Itoa(int(port)))
-	tcp, err := net.Listen("tcp", addr)
-	if err != nil {
-		r.err = err
-		return err
+	hosts := []string{r.Source}
+	if v6 != "" {
+		hosts = append(hosts, v6)
 	}
-	udp, err := net.ListenPacket("udp", addr)
-	if err != nil {
-		tcp.Close()
-		r.err = err
-		return err
-	}
-	r.tcp, r.udp = tcp, udp
-	go r.serveTCP(tcp)
-	go r.serveUDP(udp)
-	if r.Log != nil {
-		r.Log.Info("answering latency checks", "address", addr, "hosts", len(set))
+	for _, h := range hosts {
+		addr := net.JoinHostPort(h, strconv.Itoa(int(port)))
+		tcp, err := net.Listen("tcp", addr)
+		if err != nil {
+			r.stop()
+			r.err = err
+			return err
+		}
+		udp, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			tcp.Close()
+			r.stop()
+			r.err = err
+			return err
+		}
+		r.tcp, r.udp = append(r.tcp, tcp), append(r.udp, udp)
+		go r.serveTCP(tcp)
+		go r.serveUDP(udp)
+		if r.Log != nil {
+			r.Log.Info("answering latency checks", "address", addr, "hosts", len(set))
+		}
 	}
 	return nil
 }
@@ -86,7 +100,7 @@ func (r *Responder) Configure(port uint32, allow []string, token []byte) error {
 func (r *Responder) Status() (port uint32, listening bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.port, r.tcp != nil, r.err
+	return r.port, len(r.tcp) > 0, r.err
 }
 
 // Close stops the responder.
@@ -98,11 +112,13 @@ func (r *Responder) Close() {
 }
 
 func (r *Responder) stop() {
-	if r.tcp != nil {
-		r.tcp.Close()
-		r.udp.Close()
-		r.tcp, r.udp = nil, nil
+	for _, l := range r.tcp {
+		l.Close()
 	}
+	for _, c := range r.udp {
+		c.Close()
+	}
+	r.tcp, r.udp = nil, nil
 }
 
 func (r *Responder) allowed(a net.Addr) bool {
@@ -197,10 +213,10 @@ var (
 	UDPWait     = time.Second
 )
 
-// Measure times the TCP handshakes to the target, from source when it is
-// set and of the same family, and for a Host counts the UDP datagrams that
-// come back.
-func Measure(ctx context.Context, t Target, source string) Result {
+// Measure times the TCP handshakes to the target, from the first of
+// sources of the target's family, if any, and for a Host counts the UDP
+// datagrams that come back.
+func Measure(ctx context.Context, t Target, sources ...string) Result {
 	host, port, err := net.SplitHostPort(t.Address)
 	if err != nil {
 		return Result{Err: err}
@@ -215,8 +231,11 @@ func Measure(ctx context.Context, t Target, source string) Result {
 	}
 	addr := net.JoinHostPort(ip.String(), port)
 	var local net.IP
-	if src, err := netip.ParseAddr(source); err == nil && src.Unmap().Is4() == ip.Is4() {
-		local = src.AsSlice()
+	for _, source := range sources {
+		if src, err := netip.ParseAddr(source); err == nil && src.Unmap().Is4() == ip.Is4() {
+			local = src.Unmap().AsSlice()
+			break
+		}
 	}
 	d := net.Dialer{Timeout: DialTimeout}
 	if local != nil {

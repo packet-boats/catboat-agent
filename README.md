@@ -300,6 +300,26 @@ it, the Agent removes the old key and closes the device's connections that
 were opened with it. A device that is blocked or removed at the Host loses
 both keys.
 
+## IPv6
+
+The Agent tells the control plane the Host's stable global IPv6 address, the
+one IPv6 entries listen on, IPv6 links leave from and other Hosts allow:
+read from `/proc/net/if_inet6`, without link-local, unique local, temporary
+(privacy), deprecated or tentative addresses, a statically configured one
+first. It then fetches the control plane's echo endpoint over IPv6 from that
+address, checks the endpoint saw the same address (something that rewrites
+it, such as NPTv6, would break the next Host's allow list) and fetches a
+64 KiB answer, which stalls where ICMPv6 Packet Too Big is filtered. Nothing
+uses IPv6 until the operator turns it on for the Host in Catboat.
+
+With a pinned source address, the latency responder listens on the stable
+IPv6 address too, and checks to another Host's IPv6 address go out from
+it. The limit on a device's source addresses counts IPv6 addresses by the
+prefix length the control plane sends (/64 unless it says otherwise), so a
+phone's privacy addresses count once. Entries the engine listens on for
+both families see IPv4 clients as IPv4-mapped addresses; the Agent counts
+and reports them as IPv4.
+
 ## Layout
 
 | Path | What |

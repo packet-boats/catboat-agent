@@ -57,8 +57,7 @@ var fallbackAuditEvery = time.Minute
 
 type conn struct {
 	info singbox.ConnInfo
-	src  string     // address, or /64 for IPv6
-	addr netip.Addr // the source address, for device sources
+	addr netip.Addr // the source address, IPv4-mapped ones as IPv4
 	seen time.Time
 	// counted is the connection's total that budgets already saw: its
 	// total when it was listed, plus every update since. at is when that
@@ -138,13 +137,19 @@ func (t *tracker) reset() {
 	t.mu.Unlock()
 }
 
-func sourceKey(addr string) string {
-	a := sourceAddr(addr)
+// sourceKey is the source a connection counts as for max_ips_per_device:
+// its IPv4 address, or its IPv6 address's prefix of the given length (64
+// when 0), so a device's privacy addresses count once.
+func sourceKey(c *conn, prefix uint32) string {
+	a := c.addr
 	if !a.IsValid() {
-		return addr
+		return c.info.Source
 	}
 	if a.Is6() {
-		p, _ := a.Prefix(64)
+		if prefix == 0 || prefix > 128 {
+			prefix = 64
+		}
+		p, _ := a.Prefix(int(prefix))
 		return p.String()
 	}
 	return a.String()
@@ -176,7 +181,7 @@ func (t *tracker) event(ev singbox.ConnEvent) {
 			return
 		}
 		now := time.Now()
-		c := &conn{info: *ev.Conn, src: sourceKey(ev.Conn.Source), addr: sourceAddr(ev.Conn.Source), seen: now,
+		c := &conn{info: *ev.Conn, addr: sourceAddr(ev.Conn.Source), seen: now,
 			counted: ev.Conn.UplinkTotal + ev.Conn.DownlinkTotal, at: now}
 		t.conns[ev.ID] = c
 		check := t.ingress[c.info.Inbound] && c.info.User != ""
@@ -297,7 +302,7 @@ func (t *tracker) auditFallback(route string) {
 // its key and its previous key: the sources that appeared last are closed,
 // and each closing is audited.
 func (t *tracker) checkSources(user string) {
-	limit := t.svc.maxIPs(user)
+	limit, prefix := t.svc.maxIPs(user)
 	if limit == 0 {
 		return
 	}
@@ -316,10 +321,11 @@ func (t *tracker) checkSources(user string) {
 		if first == 0 {
 			first = c.seen.UnixMilli()
 		}
-		si := by[c.src]
+		key := sourceKey(c, prefix)
+		si := by[key]
 		if si == nil {
-			si = &srcInfo{key: c.src, first: first}
-			by[c.src] = si
+			si = &srcInfo{key: key, first: first}
+			by[key] = si
 		}
 		si.first = min(si.first, first)
 		si.ids = append(si.ids, id)
@@ -410,10 +416,13 @@ func (t *tracker) closeOnce(ctx context.Context, api singbox.API, tag string, ma
 	return len(ids)
 }
 
-func (s *Service) maxIPs(cred string) uint32 {
+// maxIPs is a device's max_ips_per_device and the prefix length its IPv6
+// sources count by.
+func (s *Service) maxIPs(cred string) (limit, prefix uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.st.Users[cred].MaxIPs
+	m := s.st.Users[cred]
+	return m.MaxIPs, m.V6Prefix
 }
 
 // Close closes the open connections of the given devices on every ingress

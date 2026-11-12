@@ -314,7 +314,8 @@ message ManagedUser {
   // offline: expiry runs on the local clock.
   google.protobuf.Timestamp expires_at = 3;
   // Distinct source addresses one device may hold open at once on this Host
-  // (IPv4 by address, IPv6 by /64); 0 means no limit.
+  // (IPv4 by address, IPv6 by the prefix in ipv6_source_prefix); 0 means no
+  // limit.
   uint32 max_ips = 4;
   // inbound_credentials maps an inbound tag to this user's credential on an
   // inbound other than Shadowsocks 2022, which keeps using user_psk. The
@@ -325,6 +326,10 @@ message ManagedUser {
   // previous is the device's key before a routine rotation, on ingress
   // inbounds only; unset when there is none.
   PreviousKey previous = 6;
+  // ipv6_source_prefix is the prefix length max_ips counts IPv6 source
+  // addresses by: addresses in one prefix are one source. 0 means 64. A
+  // change applies to the connections already open.
+  uint32 ipv6_source_prefix = 7;
 }
 
 // PreviousKey is a device's key before a routine rotation. The Agent accepts
@@ -436,6 +441,21 @@ message ProbeConfig {
 //                 saw. RESULT_FAILED when the Host has no global IPv6
 //                 address, RESULT_INCONCLUSIVE when it has one but the echo
 //                 endpoint can't be reached over IPv6.
+// Agents that list "ipv6" also answer, whatever fields are set:
+//   ipv6_address  the Host's stable global IPv6 address, as "address/prefix
+//                 length": not link-local, unique local, temporary
+//                 (privacy), deprecated or tentative; a statically
+//                 configured one first. RESULT_FAILED when there is none.
+// and, with echo_url:
+//   ipv6_outbound echo_url answers over IPv6 from the stable address, and
+//                 the source it saw is that address; value is that source.
+//                 With "pad=65536" in the query the echo endpoint pads its
+//                 answer to 64 KiB, which shows whether large IPv6 packets
+//                 get through (filtered ICMPv6 Packet Too Big leaves them
+//                 stalled). RESULT_FAILED without a stable address, without
+//                 an IPv6 route, when the source is rewritten or a large
+//                 answer stalls; RESULT_INCONCLUSIVE when the echo endpoint
+//                 can't be reached over IPv6.
 // The UDP echo request is "CBU1", udp_token and padding to 128 bytes; the
 // answer is "CBU1", the token and the source address as "ip:port", and is
 // never longer than the request.
@@ -490,6 +510,10 @@ message LatencyResponder {
   uint32 port = 1;
   repeated string allow = 2;                 // IP addresses of the tenant's other Hosts
   bytes token = 3;
+  // ipv6_address is the Host's stable IPv6 address. With a pinned source
+  // address the responder listens on it as well; without one it already
+  // listens on every address.
+  string ipv6_address = 4;
 }
 
 // LatencyResponderStatus is the port the responder listens on, or why it
@@ -529,6 +553,10 @@ message LatencyTarget {
   string password = 6;
   uint32 tcp_samples = 7;
   uint32 udp_samples = 8;                    // 0 skips UDP
+  // source_address is the local address to dial from when it is of the
+  // target's family, such as the Host's stable IPv6 address, which the
+  // other Host's responder allows; otherwise the pinned source address.
+  string source_address = 9;
 }
 
 // LatencyResult is what the Agent measured to one target. The round trip is

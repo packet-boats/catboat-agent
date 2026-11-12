@@ -148,7 +148,8 @@ type policy struct {
 type meta struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	MaxIPs    uint32     `json:"max_ips,omitempty"`
-	Previous  *grace     `json:"previous,omitempty"` // the previous key after a routine rotation
+	V6Prefix  uint32     `json:"ipv6_prefix,omitempty"` // max_ips counts IPv6 sources by this prefix; 0 is 64
+	Previous  *grace     `json:"previous,omitempty"`    // the previous key after a routine rotation
 }
 
 func (s *Service) path() string { return filepath.Join(s.StateDir, "usage.json") }
@@ -559,7 +560,7 @@ func (s *Service) SetUsers(inbounds []*agentv1.ManagedInbound) {
 	now := clock.Now()
 	for _, in := range inbounds {
 		for _, u := range in.Users {
-			m := meta{MaxIPs: u.MaxIps}
+			m := meta{MaxIPs: u.MaxIps, V6Prefix: u.Ipv6SourcePrefix}
 			if u.ExpiresAt != nil {
 				t := u.ExpiresAt.AsTime()
 				m.ExpiresAt = &t

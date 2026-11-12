@@ -281,15 +281,25 @@ func TestUpdateAfterReading(t *testing.T) {
 }
 
 func TestSourceKey(t *testing.T) {
-	for in, want := range map[string]string{
-		"203.0.113.7:5000":         "203.0.113.7",
-		"[2001:db8:1:2:aa::1]:443": "2001:db8:1:2::/64",
-		"[2001:db8:1:2:bb::9]:443": "2001:db8:1:2::/64",
-		"[::ffff:198.51.100.1]:80": "198.51.100.1",
-		"198.51.100.2":             "198.51.100.2",
+	for _, c := range []struct {
+		in     string
+		prefix uint32
+		want   string
+	}{
+		{"203.0.113.7:5000", 0, "203.0.113.7"},
+		{"[2001:db8:1:2:aa::1]:443", 0, "2001:db8:1:2::/64"},
+		{"[2001:db8:1:2:bb::9]:443", 0, "2001:db8:1:2::/64"},
+		{"[2001:db8:1:2:bb::9]:443", 56, "2001:db8:1::/56"},
+		{"[2001:db8:1:2ff:bb::9]:443", 56, "2001:db8:1:200::/56"},
+		{"[2001:db8:1:2:bb::9]:443", 128, "2001:db8:1:2:bb::9/128"},
+		{"[2001:db8:1:2:bb::9]:443", 200, "2001:db8:1:2::/64"},
+		{"[::ffff:198.51.100.1]:80", 56, "198.51.100.1"},
+		{"198.51.100.2", 0, "198.51.100.2"},
+		{"not an address", 0, "not an address"},
 	} {
-		if got := sourceKey(in); got != want {
-			t.Errorf("%s: %s, want %s", in, got, want)
+		cn := &conn{info: singbox.ConnInfo{Source: c.in}, addr: sourceAddr(c.in)}
+		if got := sourceKey(cn, c.prefix); got != c.want {
+			t.Errorf("%s /%d: %s, want %s", c.in, c.prefix, got, c.want)
 		}
 	}
 }

@@ -2655,7 +2655,8 @@ type ManagedUser struct {
 	// offline: expiry runs on the local clock.
 	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	// Distinct source addresses one device may hold open at once on this Host
-	// (IPv4 by address, IPv6 by /64); 0 means no limit.
+	// (IPv4 by address, IPv6 by the prefix in ipv6_source_prefix); 0 means no
+	// limit.
 	MaxIps uint32 `protobuf:"varint,4,opt,name=max_ips,json=maxIps,proto3" json:"max_ips,omitempty"`
 	// inbound_credentials maps an inbound tag to this user's credential on an
 	// inbound other than Shadowsocks 2022, which keeps using user_psk. The
@@ -2665,9 +2666,13 @@ type ManagedUser struct {
 	InboundCredentials map[string]string `protobuf:"bytes,5,rep,name=inbound_credentials,json=inboundCredentials,proto3" json:"inbound_credentials,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// previous is the device's key before a routine rotation, on ingress
 	// inbounds only; unset when there is none.
-	Previous      *PreviousKey `protobuf:"bytes,6,opt,name=previous,proto3" json:"previous,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Previous *PreviousKey `protobuf:"bytes,6,opt,name=previous,proto3" json:"previous,omitempty"`
+	// ipv6_source_prefix is the prefix length max_ips counts IPv6 source
+	// addresses by: addresses in one prefix are one source. 0 means 64. A
+	// change applies to the connections already open.
+	Ipv6SourcePrefix uint32 `protobuf:"varint,7,opt,name=ipv6_source_prefix,json=ipv6SourcePrefix,proto3" json:"ipv6_source_prefix,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ManagedUser) Reset() {
@@ -2740,6 +2745,13 @@ func (x *ManagedUser) GetPrevious() *PreviousKey {
 		return x.Previous
 	}
 	return nil
+}
+
+func (x *ManagedUser) GetIpv6SourcePrefix() uint32 {
+	if x != nil {
+		return x.Ipv6SourcePrefix
+	}
+	return 0
 }
 
 // PreviousKey is a device's key before a routine rotation. The Agent accepts
@@ -3522,6 +3534,25 @@ func (x *ProbeConfig) GetLatency() *LatencyProbe {
 //	              address, RESULT_INCONCLUSIVE when it has one but the echo
 //	              endpoint can't be reached over IPv6.
 //
+// Agents that list "ipv6" also answer, whatever fields are set:
+//
+//	ipv6_address  the Host's stable global IPv6 address, as "address/prefix
+//	              length": not link-local, unique local, temporary
+//	              (privacy), deprecated or tentative; a statically
+//	              configured one first. RESULT_FAILED when there is none.
+//
+// and, with echo_url:
+//
+//	ipv6_outbound echo_url answers over IPv6 from the stable address, and
+//	              the source it saw is that address; value is that source.
+//	              With "pad=65536" in the query the echo endpoint pads its
+//	              answer to 64 KiB, which shows whether large IPv6 packets
+//	              get through (filtered ICMPv6 Packet Too Big leaves them
+//	              stalled). RESULT_FAILED without a stable address, without
+//	              an IPv6 route, when the source is rewritten or a large
+//	              answer stalls; RESULT_INCONCLUSIVE when the echo endpoint
+//	              can't be reached over IPv6.
+//
 // The UDP echo request is "CBU1", udp_token and padding to 128 bytes; the
 // answer is "CBU1", the token and the source address as "ip:port", and is
 // never longer than the request.
@@ -3771,10 +3802,14 @@ func (x *RealityTargetProbe) GetUnrelatedNames() []string {
 // ignore any source not in allow. The control plane sends this when the
 // Agent connects and with each round of measurements.
 type LatencyResponder struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Port          uint32                 `protobuf:"varint,1,opt,name=port,proto3" json:"port,omitempty"`
-	Allow         []string               `protobuf:"bytes,2,rep,name=allow,proto3" json:"allow,omitempty"` // IP addresses of the tenant's other Hosts
-	Token         []byte                 `protobuf:"bytes,3,opt,name=token,proto3" json:"token,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Port  uint32                 `protobuf:"varint,1,opt,name=port,proto3" json:"port,omitempty"`
+	Allow []string               `protobuf:"bytes,2,rep,name=allow,proto3" json:"allow,omitempty"` // IP addresses of the tenant's other Hosts
+	Token []byte                 `protobuf:"bytes,3,opt,name=token,proto3" json:"token,omitempty"`
+	// ipv6_address is the Host's stable IPv6 address. With a pinned source
+	// address the responder listens on it as well; without one it already
+	// listens on every address.
+	Ipv6Address   string `protobuf:"bytes,4,opt,name=ipv6_address,json=ipv6Address,proto3" json:"ipv6_address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3828,6 +3863,13 @@ func (x *LatencyResponder) GetToken() []byte {
 		return x.Token
 	}
 	return nil
+}
+
+func (x *LatencyResponder) GetIpv6Address() string {
+	if x != nil {
+		return x.Ipv6Address
+	}
+	return ""
 }
 
 // LatencyResponderStatus is the port the responder listens on, or why it
@@ -3954,15 +3996,19 @@ func (x *LatencyProbe) GetTargets() []*LatencyTarget {
 //	              only "no authentication", and a Node's answer that no
 //	              method will do still times the greeting.
 type LatencyTarget struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TargetId      string                 `protobuf:"bytes,1,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"` // Host or Node ID
-	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`                         // "host" or "socks"
-	Address       string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`                   // host:port
-	Token         []byte                 `protobuf:"bytes,4,opt,name=token,proto3" json:"token,omitempty"`
-	Username      string                 `protobuf:"bytes,5,opt,name=username,proto3" json:"username,omitempty"`
-	Password      string                 `protobuf:"bytes,6,opt,name=password,proto3" json:"password,omitempty"`
-	TcpSamples    uint32                 `protobuf:"varint,7,opt,name=tcp_samples,json=tcpSamples,proto3" json:"tcp_samples,omitempty"`
-	UdpSamples    uint32                 `protobuf:"varint,8,opt,name=udp_samples,json=udpSamples,proto3" json:"udp_samples,omitempty"` // 0 skips UDP
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	TargetId   string                 `protobuf:"bytes,1,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"` // Host or Node ID
+	Kind       string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`                         // "host" or "socks"
+	Address    string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`                   // host:port
+	Token      []byte                 `protobuf:"bytes,4,opt,name=token,proto3" json:"token,omitempty"`
+	Username   string                 `protobuf:"bytes,5,opt,name=username,proto3" json:"username,omitempty"`
+	Password   string                 `protobuf:"bytes,6,opt,name=password,proto3" json:"password,omitempty"`
+	TcpSamples uint32                 `protobuf:"varint,7,opt,name=tcp_samples,json=tcpSamples,proto3" json:"tcp_samples,omitempty"`
+	UdpSamples uint32                 `protobuf:"varint,8,opt,name=udp_samples,json=udpSamples,proto3" json:"udp_samples,omitempty"` // 0 skips UDP
+	// source_address is the local address to dial from when it is of the
+	// target's family, such as the Host's stable IPv6 address, which the
+	// other Host's responder allows; otherwise the pinned source address.
+	SourceAddress string `protobuf:"bytes,9,opt,name=source_address,json=sourceAddress,proto3" json:"source_address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4051,6 +4097,13 @@ func (x *LatencyTarget) GetUdpSamples() uint32 {
 		return x.UdpSamples
 	}
 	return 0
+}
+
+func (x *LatencyTarget) GetSourceAddress() string {
+	if x != nil {
+		return x.SourceAddress
+	}
+	return ""
 }
 
 // LatencyResult is what the Agent measured to one target. The round trip is
@@ -6875,7 +6928,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\bssm_port\x18\x03 \x01(\rR\assmPort\x123\n" +
 	"\x05users\x18\x04 \x03(\v2\x1d.catboat.agent.v1.ManagedUserR\x05users\x12*\n" +
 	"\x11route_instance_id\x18\x05 \x01(\tR\x0frouteInstanceId\x12\x18\n" +
-	"\aingress\x18\x06 \x01(\bR\aingress\"\xfa\x02\n" +
+	"\aingress\x18\x06 \x01(\bR\aingress\"\xa8\x03\n" +
 	"\vManagedUser\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\buser_psk\x18\x02 \x01(\tR\auserPsk\x129\n" +
@@ -6883,7 +6936,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x17\n" +
 	"\amax_ips\x18\x04 \x01(\rR\x06maxIps\x12f\n" +
 	"\x13inbound_credentials\x18\x05 \x03(\v25.catboat.agent.v1.ManagedUser.InboundCredentialsEntryR\x12inboundCredentials\x129\n" +
-	"\bprevious\x18\x06 \x01(\v2\x1d.catboat.agent.v1.PreviousKeyR\bprevious\x1aE\n" +
+	"\bprevious\x18\x06 \x01(\v2\x1d.catboat.agent.v1.PreviousKeyR\bprevious\x12,\n" +
+	"\x12ipv6_source_prefix\x18\a \x01(\rR\x10ipv6SourcePrefix\x1aE\n" +
 	"\x17InboundCredentialsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x89\x02\n" +
@@ -6978,17 +7032,18 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\vserver_name\x18\x02 \x01(\tR\n" +
 	"serverName\x12\x18\n" +
 	"\aaddress\x18\x03 \x01(\tR\aaddress\x12'\n" +
-	"\x0funrelated_names\x18\x04 \x03(\tR\x0eunrelatedNames\"R\n" +
+	"\x0funrelated_names\x18\x04 \x03(\tR\x0eunrelatedNames\"u\n" +
 	"\x10LatencyResponder\x12\x12\n" +
 	"\x04port\x18\x01 \x01(\rR\x04port\x12\x14\n" +
 	"\x05allow\x18\x02 \x03(\tR\x05allow\x12\x14\n" +
-	"\x05token\x18\x03 \x01(\fR\x05token\"m\n" +
+	"\x05token\x18\x03 \x01(\fR\x05token\x12!\n" +
+	"\fipv6_address\x18\x04 \x01(\tR\vipv6Address\"m\n" +
 	"\x16LatencyResponderStatus\x12\x12\n" +
 	"\x04port\x18\x01 \x01(\rR\x04port\x12\x1c\n" +
 	"\tlistening\x18\x02 \x01(\bR\tlistening\x12!\n" +
 	"\ferror_detail\x18\x03 \x01(\tR\verrorDetail\"I\n" +
 	"\fLatencyProbe\x129\n" +
-	"\atargets\x18\x01 \x03(\v2\x1f.catboat.agent.v1.LatencyTargetR\atargets\"\xea\x01\n" +
+	"\atargets\x18\x01 \x03(\v2\x1f.catboat.agent.v1.LatencyTargetR\atargets\"\x91\x02\n" +
 	"\rLatencyTarget\x12\x1b\n" +
 	"\ttarget_id\x18\x01 \x01(\tR\btargetId\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x18\n" +
@@ -6999,7 +7054,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\vtcp_samples\x18\a \x01(\rR\n" +
 	"tcpSamples\x12\x1f\n" +
 	"\vudp_samples\x18\b \x01(\rR\n" +
-	"udpSamples\"\xc1\x03\n" +
+	"udpSamples\x12%\n" +
+	"\x0esource_address\x18\t \x01(\tR\rsourceAddress\"\xc1\x03\n" +
 	"\rLatencyResult\x12\x1b\n" +
 	"\ttarget_id\x18\x01 \x01(\tR\btargetId\x120\n" +
 	"\x06result\x18\x02 \x01(\x0e2\x18.catboat.agent.v1.ResultR\x06result\x12!\n" +
