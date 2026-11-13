@@ -13,9 +13,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -194,5 +196,51 @@ func (l *Log) Report(ctx context.Context, client agentv1.AgentControlClient) err
 			return err
 		}
 		l.ack(ack.AckedThroughSequence)
+	}
+}
+
+// InboxEvent is an event another process left for the Agent, such as
+// catboat-agent diagnose: only the running Agent writes the queue.
+type InboxEvent struct {
+	Action       string         `json:"action"`
+	ResourceType string         `json:"resource_type"`
+	ResourceID   string         `json:"resource_id"`
+	Outcome      string         `json:"outcome"`
+	At           time.Time      `json:"at"`
+	Payload      map[string]any `json:"payload"`
+}
+
+// InboxDir is where other processes leave events, in the state directory.
+func InboxDir(stateDir string) string { return filepath.Join(stateDir, "audit-inbox") }
+
+// Leave puts an event in the inbox.
+func Leave(stateDir string, ev InboxEvent) error {
+	dir := InboxDir(stateDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return state.WriteJSON(filepath.Join(dir, fmt.Sprintf("%020d.json", ev.At.UnixNano())), ev, 0o600)
+}
+
+// ImportInbox adds the events left in the inbox to the queue, oldest
+// first, with when they happened in the payload as at, and removes them.
+func (l *Log) ImportInbox() {
+	files, _ := filepath.Glob(filepath.Join(InboxDir(l.Dir), "*.json"))
+	sort.Strings(files)
+	for _, f := range files {
+		var ev InboxEvent
+		if err := state.ReadJSON(f, &ev); err != nil {
+			l.Log.Warn("ignoring an unreadable event left for the audit queue", "file", f, "err", err)
+			os.Remove(f)
+			continue
+		}
+		if ev.Payload == nil {
+			ev.Payload = map[string]any{}
+		}
+		ev.Payload["at"] = ev.At.UTC().Format(time.RFC3339Nano)
+		l.Add(ev.Action, ev.ResourceType, ev.ResourceID, ev.Outcome, "", ev.Payload)
+		if err := os.Remove(f); err != nil {
+			l.Log.Warn("could not remove an event added to the audit queue", "file", f, "err", err)
+		}
 	}
 }

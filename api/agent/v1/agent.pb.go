@@ -560,9 +560,16 @@ type HostFacts struct {
 	InitSystem string `protobuf:"bytes,10,opt,name=init_system,json=initSystem,proto3" json:"init_system,omitempty"`
 	// How the Agent runs the engine: "systemd_unit" or "child_process". Empty
 	// at enrollment, before the Agent has started it.
-	EngineMode    string `protobuf:"bytes,11,opt,name=engine_mode,json=engineMode,proto3" json:"engine_mode,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	EngineMode string `protobuf:"bytes,11,opt,name=engine_mode,json=engineMode,proto3" json:"engine_mode,omitempty"`
+	// What the Host runs in: "kvm", "xen", "vmware", "hyperv", "other_vm",
+	// "lxc", "openvz", "systemd-nspawn", "docker", "podman",
+	// "other_container", "none" (no hypervisor or container) or "unknown".
+	// Read from files under /run, /proc and /sys and the CPU's hypervisor
+	// leaf, without running a program. Empty from Agents before
+	// virtualization.
+	Virtualization string `protobuf:"bytes,12,opt,name=virtualization,proto3" json:"virtualization,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *HostFacts) Reset() {
@@ -668,6 +675,13 @@ func (x *HostFacts) GetInitSystem() string {
 func (x *HostFacts) GetEngineMode() string {
 	if x != nil {
 		return x.EngineMode
+	}
+	return ""
+}
+
+func (x *HostFacts) GetVirtualization() string {
+	if x != nil {
+		return x.Virtualization
 	}
 	return ""
 }
@@ -1403,11 +1417,19 @@ func (*ControllerEnvelope_RouteHealth) isControllerEnvelope_Body() {}
 // HeartbeatAck tells the Agent the control plane is reachable and its
 // database took the heartbeat: the last such moment is the Agent's last
 // contact for the offline rules of PolicySnapshot.
+//
+// With sent_at and heartbeat_sent_at the Agent measures how far its clock
+// is from the control plane's, as NTP does: heartbeat_sent_at (its own,
+// echoed) and the moment the ack arrives on its side, received_at and
+// sent_at on the control plane's. A control plane that does not send them
+// gets no clock_offset_ms.
 type HeartbeatAck struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ReceivedAt    *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=received_at,json=receivedAt,proto3" json:"received_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ReceivedAt      *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=received_at,json=receivedAt,proto3" json:"received_at,omitempty"`
+	SentAt          *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=sent_at,json=sentAt,proto3" json:"sent_at,omitempty"`                              // when the control plane sent this ack
+	HeartbeatSentAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=heartbeat_sent_at,json=heartbeatSentAt,proto3" json:"heartbeat_sent_at,omitempty"` // the acknowledged Heartbeat's sent_at, echoed
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *HeartbeatAck) Reset() {
@@ -1443,6 +1465,20 @@ func (*HeartbeatAck) Descriptor() ([]byte, []int) {
 func (x *HeartbeatAck) GetReceivedAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.ReceivedAt
+	}
+	return nil
+}
+
+func (x *HeartbeatAck) GetSentAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SentAt
+	}
+	return nil
+}
+
+func (x *HeartbeatAck) GetHeartbeatSentAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.HeartbeatSentAt
 	}
 	return nil
 }
@@ -6496,8 +6532,23 @@ type HostSystem struct {
 	DiskAvailableBytes   uint64   `protobuf:"varint,11,opt,name=disk_available_bytes,json=diskAvailableBytes,proto3" json:"disk_available_bytes,omitempty"` // free to unprivileged users
 	UptimeSeconds        uint64   `protobuf:"varint,12,opt,name=uptime_seconds,json=uptimeSeconds,proto3" json:"uptime_seconds,omitempty"`
 	EngineRssBytes       uint64   `protobuf:"varint,13,opt,name=engine_rss_bytes,json=engineRssBytes,proto3" json:"engine_rss_bytes,omitempty"` // the engine's resident memory; 0 when it is not running
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// The Agent's clock minus the control plane's, in milliseconds, from the
+	// last acknowledged heartbeat: positive when the Host's clock is ahead.
+	// Absent until a HeartbeatAck with sent_at arrived.
+	ClockOffsetMs *int64 `protobuf:"zigzag64,14,opt,name=clock_offset_ms,json=clockOffsetMs,proto3,oneof" json:"clock_offset_ms,omitempty"`
+	// Whether the kernel considers the clock synchronized (adjtimex, no
+	// STA_UNSYNC); absent when the Agent cannot read it.
+	NtpSynchronized *bool  `protobuf:"varint,15,opt,name=ntp_synchronized,json=ntpSynchronized,proto3,oneof" json:"ntp_synchronized,omitempty"`
+	Virtualization  string `protobuf:"bytes,16,opt,name=virtualization,proto3" json:"virtualization,omitempty"` // as HostFacts.virtualization
+	// The lowest CPU and memory limits of the cgroups the Agent can see, its
+	// own and those above it: cpu.max or cpu.cfs_quota_us over
+	// cpu.cfs_period_us, and memory.max or memory.limit_in_bytes. Absent
+	// when none of them sets one; limits above what the Agent sees can't be
+	// ruled out.
+	CgroupCpuLimitCores    *float64 `protobuf:"fixed64,17,opt,name=cgroup_cpu_limit_cores,json=cgroupCpuLimitCores,proto3,oneof" json:"cgroup_cpu_limit_cores,omitempty"`
+	CgroupMemoryLimitBytes *uint64  `protobuf:"varint,18,opt,name=cgroup_memory_limit_bytes,json=cgroupMemoryLimitBytes,proto3,oneof" json:"cgroup_memory_limit_bytes,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *HostSystem) Reset() {
@@ -6617,6 +6668,41 @@ func (x *HostSystem) GetUptimeSeconds() uint64 {
 func (x *HostSystem) GetEngineRssBytes() uint64 {
 	if x != nil {
 		return x.EngineRssBytes
+	}
+	return 0
+}
+
+func (x *HostSystem) GetClockOffsetMs() int64 {
+	if x != nil && x.ClockOffsetMs != nil {
+		return *x.ClockOffsetMs
+	}
+	return 0
+}
+
+func (x *HostSystem) GetNtpSynchronized() bool {
+	if x != nil && x.NtpSynchronized != nil {
+		return *x.NtpSynchronized
+	}
+	return false
+}
+
+func (x *HostSystem) GetVirtualization() string {
+	if x != nil {
+		return x.Virtualization
+	}
+	return ""
+}
+
+func (x *HostSystem) GetCgroupCpuLimitCores() float64 {
+	if x != nil && x.CgroupCpuLimitCores != nil {
+		return *x.CgroupCpuLimitCores
+	}
+	return 0
+}
+
+func (x *HostSystem) GetCgroupMemoryLimitBytes() uint64 {
+	if x != nil && x.CgroupMemoryLimitBytes != nil {
+		return *x.CgroupMemoryLimitBytes
 	}
 	return 0
 }
@@ -6765,7 +6851,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x18RenewCertificateResponse\x12'\n" +
 	"\x0fcertificate_der\x18\x01 \x01(\fR\x0ecertificateDer\x12 \n" +
 	"\fca_chain_der\x18\x02 \x03(\fR\n" +
-	"caChainDer\"\xce\x02\n" +
+	"caChainDer\"\xf6\x02\n" +
 	"\tHostFacts\x12\x1a\n" +
 	"\bhostname\x18\x01 \x01(\tR\bhostname\x12\x0e\n" +
 	"\x02os\x18\x02 \x01(\tR\x02os\x12\x12\n" +
@@ -6780,7 +6866,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	" \x01(\tR\n" +
 	"initSystem\x12\x1f\n" +
 	"\vengine_mode\x18\v \x01(\tR\n" +
-	"engineMode\"\xff\a\n" +
+	"engineMode\x12&\n" +
+	"\x0evirtualization\x18\f \x01(\tR\x0evirtualization\"\xff\a\n" +
 	"\rAgentEnvelope\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12!\n" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12+\n" +
@@ -6836,10 +6923,12 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\fdecommission\x18\x1e \x01(\v2\x1e.catboat.agent.v1.DecommissionH\x00R\fdecommission\x12H\n" +
 	"\x0erollback_agent\x18\x1f \x01(\v2\x1f.catboat.agent.v1.AgentRollbackH\x00R\rrollbackAgent\x12B\n" +
 	"\froute_health\x18  \x01(\v2\x1d.catboat.agent.v1.RouteHealthH\x00R\vrouteHealthB\x06\n" +
-	"\x04body\"K\n" +
+	"\x04body\"\xc8\x01\n" +
 	"\fHeartbeatAck\x12;\n" +
 	"\vreceived_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"receivedAt\"\xe0\x03\n" +
+	"receivedAt\x123\n" +
+	"\asent_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x06sentAt\x12F\n" +
+	"\x11heartbeat_sent_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x0fheartbeatSentAt\"\xe0\x03\n" +
 	"\tHeartbeat\x12L\n" +
 	"\x10protocol_version\x18\x01 \x01(\x0e2!.catboat.agent.v1.ProtocolVersionR\x0fprotocolVersion\x12#\n" +
 	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\x126\n" +
@@ -7283,7 +7372,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x05bytes\x18\x06 \x01(\x03R\x05bytes\x12%\n" +
 	"\x0eactive_minutes\x18\a \x01(\x06R\ractiveMinutes\"G\n" +
 	"\x0fDeviceSourceAck\x124\n" +
-	"\x16acked_through_sequence\x18\x01 \x01(\x04R\x14ackedThroughSequence\"\xd9\x04\n" +
+	"\x16acked_through_sequence\x18\x01 \x01(\x04R\x14ackedThroughSequence\"\xba\a\n" +
 	"\n" +
 	"HostSystem\x12\x1b\n" +
 	"\tcpu_cores\x18\x01 \x01(\rR\bcpuCores\x12-\n" +
@@ -7299,10 +7388,19 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	" \x01(\x04R\x0ediskTotalBytes\x120\n" +
 	"\x14disk_available_bytes\x18\v \x01(\x04R\x12diskAvailableBytes\x12%\n" +
 	"\x0euptime_seconds\x18\f \x01(\x04R\ruptimeSeconds\x12(\n" +
-	"\x10engine_rss_bytes\x18\r \x01(\x04R\x0eengineRssBytesB\x13\n" +
+	"\x10engine_rss_bytes\x18\r \x01(\x04R\x0eengineRssBytes\x12+\n" +
+	"\x0fclock_offset_ms\x18\x0e \x01(\x12H\x03R\rclockOffsetMs\x88\x01\x01\x12.\n" +
+	"\x10ntp_synchronized\x18\x0f \x01(\bH\x04R\x0fntpSynchronized\x88\x01\x01\x12&\n" +
+	"\x0evirtualization\x18\x10 \x01(\tR\x0evirtualization\x128\n" +
+	"\x16cgroup_cpu_limit_cores\x18\x11 \x01(\x01H\x05R\x13cgroupCpuLimitCores\x88\x01\x01\x12>\n" +
+	"\x19cgroup_memory_limit_bytes\x18\x12 \x01(\x04H\x06R\x16cgroupMemoryLimitBytes\x88\x01\x01B\x13\n" +
 	"\x11_cpu_busy_percentB\x14\n" +
 	"\x12_cpu_steal_percentB\b\n" +
-	"\x06_load1\"'\n" +
+	"\x06_load1B\x12\n" +
+	"\x10_clock_offset_msB\x13\n" +
+	"\x11_ntp_synchronizedB\x19\n" +
+	"\x17_cgroup_cpu_limit_coresB\x1c\n" +
+	"\x1a_cgroup_memory_limit_bytes\"'\n" +
 	"\fDecommission\x12\x17\n" +
 	"\ahost_id\x18\x01 \x01(\tR\x06hostId\"\xa5\x01\n" +
 	"\x0eDecommissioned\x12\x17\n" +
@@ -7477,87 +7575,89 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	59,  // 34: catboat.agent.v1.ControllerEnvelope.rollback_agent:type_name -> catboat.agent.v1.AgentRollback
 	49,  // 35: catboat.agent.v1.ControllerEnvelope.route_health:type_name -> catboat.agent.v1.RouteHealth
 	86,  // 36: catboat.agent.v1.HeartbeatAck.received_at:type_name -> google.protobuf.Timestamp
-	0,   // 37: catboat.agent.v1.Heartbeat.protocol_version:type_name -> catboat.agent.v1.ProtocolVersion
-	15,  // 38: catboat.agent.v1.Heartbeat.engine:type_name -> catboat.agent.v1.EngineStatus
-	9,   // 39: catboat.agent.v1.Heartbeat.facts:type_name -> catboat.agent.v1.HostFacts
-	86,  // 40: catboat.agent.v1.Heartbeat.sent_at:type_name -> google.protobuf.Timestamp
-	78,  // 41: catboat.agent.v1.Heartbeat.system:type_name -> catboat.agent.v1.HostSystem
-	14,  // 42: catboat.agent.v1.Heartbeat.agent_release:type_name -> catboat.agent.v1.AgentRelease
-	86,  // 43: catboat.agent.v1.AgentRelease.probation_until:type_name -> google.protobuf.Timestamp
-	1,   // 44: catboat.agent.v1.DeploymentEvent.phase:type_name -> catboat.agent.v1.DeploymentPhase
-	2,   // 45: catboat.agent.v1.DeploymentEvent.result:type_name -> catboat.agent.v1.Result
-	19,  // 46: catboat.agent.v1.DeploymentEvent.probes:type_name -> catboat.agent.v1.ProbeResult
-	2,   // 47: catboat.agent.v1.EnforcementAck.result:type_name -> catboat.agent.v1.Result
-	19,  // 48: catboat.agent.v1.ProbeResults.results:type_name -> catboat.agent.v1.ProbeResult
-	48,  // 49: catboat.agent.v1.ProbeResults.latency:type_name -> catboat.agent.v1.LatencyResult
-	45,  // 50: catboat.agent.v1.ProbeResults.latency_responder:type_name -> catboat.agent.v1.LatencyResponderStatus
-	2,   // 51: catboat.agent.v1.ProbeResult.result:type_name -> catboat.agent.v1.Result
-	86,  // 52: catboat.agent.v1.ProbeResult.checked_at:type_name -> google.protobuf.Timestamp
-	21,  // 53: catboat.agent.v1.BudgetStatus.budgets:type_name -> catboat.agent.v1.BudgetUse
-	2,   // 54: catboat.agent.v1.EngineInstallEvent.result:type_name -> catboat.agent.v1.Result
-	27,  // 55: catboat.agent.v1.PrepareDeployment.managed_inbounds:type_name -> catboat.agent.v1.ManagedInbound
-	30,  // 56: catboat.agent.v1.PrepareDeployment.path_checks:type_name -> catboat.agent.v1.PathCheck
-	26,  // 57: catboat.agent.v1.PrepareDeployment.fallback_guards:type_name -> catboat.agent.v1.FallbackGuard
-	28,  // 58: catboat.agent.v1.ManagedInbound.users:type_name -> catboat.agent.v1.ManagedUser
-	86,  // 59: catboat.agent.v1.ManagedUser.expires_at:type_name -> google.protobuf.Timestamp
-	81,  // 60: catboat.agent.v1.ManagedUser.inbound_credentials:type_name -> catboat.agent.v1.ManagedUser.InboundCredentialsEntry
-	29,  // 61: catboat.agent.v1.ManagedUser.previous:type_name -> catboat.agent.v1.PreviousKey
-	82,  // 62: catboat.agent.v1.PreviousKey.inbound_credentials:type_name -> catboat.agent.v1.PreviousKey.InboundCredentialsEntry
-	86,  // 63: catboat.agent.v1.PreviousKey.until:type_name -> google.protobuf.Timestamp
-	27,  // 64: catboat.agent.v1.UsersSync.inbounds:type_name -> catboat.agent.v1.ManagedInbound
-	37,  // 65: catboat.agent.v1.QuotaBudgetUpdate.budgets:type_name -> catboat.agent.v1.QuotaBudget
-	86,  // 66: catboat.agent.v1.QuotaBudget.valid_from:type_name -> google.protobuf.Timestamp
-	86,  // 67: catboat.agent.v1.QuotaBudget.valid_until:type_name -> google.protobuf.Timestamp
-	83,  // 68: catboat.agent.v1.QuotaBudget.charge_factor_milli:type_name -> catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
-	37,  // 69: catboat.agent.v1.QuotaBudget.next_period:type_name -> catboat.agent.v1.QuotaBudget
-	3,   // 70: catboat.agent.v1.CredentialChange.action:type_name -> catboat.agent.v1.CredentialChange.Action
-	84,  // 71: catboat.agent.v1.CredentialChange.inbound_credentials:type_name -> catboat.agent.v1.CredentialChange.InboundCredentialsEntry
-	42,  // 72: catboat.agent.v1.ProbeConfig.nodes:type_name -> catboat.agent.v1.NodeProbe
-	43,  // 73: catboat.agent.v1.ProbeConfig.reality_targets:type_name -> catboat.agent.v1.RealityTargetProbe
-	41,  // 74: catboat.agent.v1.ProbeConfig.host:type_name -> catboat.agent.v1.HostProbe
-	46,  // 75: catboat.agent.v1.ProbeConfig.latency:type_name -> catboat.agent.v1.LatencyProbe
-	47,  // 76: catboat.agent.v1.LatencyProbe.targets:type_name -> catboat.agent.v1.LatencyTarget
-	2,   // 77: catboat.agent.v1.LatencyResult.result:type_name -> catboat.agent.v1.Result
-	86,  // 78: catboat.agent.v1.LatencyResult.checked_at:type_name -> google.protobuf.Timestamp
-	50,  // 79: catboat.agent.v1.RouteHealth.hops:type_name -> catboat.agent.v1.HopCheck
-	51,  // 80: catboat.agent.v1.RouteHealth.paths:type_name -> catboat.agent.v1.PathProbe
-	53,  // 81: catboat.agent.v1.RouteHealthReport.results:type_name -> catboat.agent.v1.RouteCheckResult
-	2,   // 82: catboat.agent.v1.RouteCheckResult.result:type_name -> catboat.agent.v1.Result
-	86,  // 83: catboat.agent.v1.RouteCheckResult.checked_at:type_name -> google.protobuf.Timestamp
-	85,  // 84: catboat.agent.v1.PolicySnapshot.charge_factor_milli:type_name -> catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
-	4,   // 85: catboat.agent.v1.AgentUpgradeEvent.stage:type_name -> catboat.agent.v1.AgentUpgradeEvent.Stage
-	2,   // 86: catboat.agent.v1.CertificateKeyReady.result:type_name -> catboat.agent.v1.Result
-	86,  // 87: catboat.agent.v1.InstallCertificate.not_after:type_name -> google.protobuf.Timestamp
-	65,  // 88: catboat.agent.v1.ServedCertificates.items:type_name -> catboat.agent.v1.ServedCertificate
-	86,  // 89: catboat.agent.v1.ServedCertificate.not_after:type_name -> google.protobuf.Timestamp
-	69,  // 90: catboat.agent.v1.UsageSnapshotBatch.snapshots:type_name -> catboat.agent.v1.UsageSnapshot
-	70,  // 91: catboat.agent.v1.UsageSnapshot.source:type_name -> catboat.agent.v1.UsageSource
-	86,  // 92: catboat.agent.v1.UsageSnapshot.interval_end:type_name -> google.protobuf.Timestamp
-	86,  // 93: catboat.agent.v1.UsageSource.started_at:type_name -> google.protobuf.Timestamp
-	73,  // 94: catboat.agent.v1.AgentAuditBatch.events:type_name -> catboat.agent.v1.AgentAuditEvent
-	86,  // 95: catboat.agent.v1.AgentAuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	76,  // 96: catboat.agent.v1.DeviceSourceBatch.hours:type_name -> catboat.agent.v1.DeviceSourceHour
-	86,  // 97: catboat.agent.v1.DeviceSourceHour.hour:type_name -> google.protobuf.Timestamp
-	2,   // 98: catboat.agent.v1.Decommissioned.result:type_name -> catboat.agent.v1.Result
-	5,   // 99: catboat.agent.v1.Enrollment.Enroll:input_type -> catboat.agent.v1.EnrollRequest
-	10,  // 100: catboat.agent.v1.AgentControl.Connect:input_type -> catboat.agent.v1.AgentEnvelope
-	66,  // 101: catboat.agent.v1.AgentControl.FetchArtifact:input_type -> catboat.agent.v1.FetchArtifactRequest
-	7,   // 102: catboat.agent.v1.AgentControl.RenewCertificate:input_type -> catboat.agent.v1.RenewCertificateRequest
-	68,  // 103: catboat.agent.v1.AgentControl.ReportUsage:input_type -> catboat.agent.v1.UsageSnapshotBatch
-	72,  // 104: catboat.agent.v1.AgentControl.ReportAudit:input_type -> catboat.agent.v1.AgentAuditBatch
-	75,  // 105: catboat.agent.v1.AgentControl.ReportDeviceSources:input_type -> catboat.agent.v1.DeviceSourceBatch
-	6,   // 106: catboat.agent.v1.Enrollment.Enroll:output_type -> catboat.agent.v1.EnrollResponse
-	11,  // 107: catboat.agent.v1.AgentControl.Connect:output_type -> catboat.agent.v1.ControllerEnvelope
-	67,  // 108: catboat.agent.v1.AgentControl.FetchArtifact:output_type -> catboat.agent.v1.ArtifactChunk
-	8,   // 109: catboat.agent.v1.AgentControl.RenewCertificate:output_type -> catboat.agent.v1.RenewCertificateResponse
-	71,  // 110: catboat.agent.v1.AgentControl.ReportUsage:output_type -> catboat.agent.v1.UsageAck
-	74,  // 111: catboat.agent.v1.AgentControl.ReportAudit:output_type -> catboat.agent.v1.AuditAck
-	77,  // 112: catboat.agent.v1.AgentControl.ReportDeviceSources:output_type -> catboat.agent.v1.DeviceSourceAck
-	106, // [106:113] is the sub-list for method output_type
-	99,  // [99:106] is the sub-list for method input_type
-	99,  // [99:99] is the sub-list for extension type_name
-	99,  // [99:99] is the sub-list for extension extendee
-	0,   // [0:99] is the sub-list for field type_name
+	86,  // 37: catboat.agent.v1.HeartbeatAck.sent_at:type_name -> google.protobuf.Timestamp
+	86,  // 38: catboat.agent.v1.HeartbeatAck.heartbeat_sent_at:type_name -> google.protobuf.Timestamp
+	0,   // 39: catboat.agent.v1.Heartbeat.protocol_version:type_name -> catboat.agent.v1.ProtocolVersion
+	15,  // 40: catboat.agent.v1.Heartbeat.engine:type_name -> catboat.agent.v1.EngineStatus
+	9,   // 41: catboat.agent.v1.Heartbeat.facts:type_name -> catboat.agent.v1.HostFacts
+	86,  // 42: catboat.agent.v1.Heartbeat.sent_at:type_name -> google.protobuf.Timestamp
+	78,  // 43: catboat.agent.v1.Heartbeat.system:type_name -> catboat.agent.v1.HostSystem
+	14,  // 44: catboat.agent.v1.Heartbeat.agent_release:type_name -> catboat.agent.v1.AgentRelease
+	86,  // 45: catboat.agent.v1.AgentRelease.probation_until:type_name -> google.protobuf.Timestamp
+	1,   // 46: catboat.agent.v1.DeploymentEvent.phase:type_name -> catboat.agent.v1.DeploymentPhase
+	2,   // 47: catboat.agent.v1.DeploymentEvent.result:type_name -> catboat.agent.v1.Result
+	19,  // 48: catboat.agent.v1.DeploymentEvent.probes:type_name -> catboat.agent.v1.ProbeResult
+	2,   // 49: catboat.agent.v1.EnforcementAck.result:type_name -> catboat.agent.v1.Result
+	19,  // 50: catboat.agent.v1.ProbeResults.results:type_name -> catboat.agent.v1.ProbeResult
+	48,  // 51: catboat.agent.v1.ProbeResults.latency:type_name -> catboat.agent.v1.LatencyResult
+	45,  // 52: catboat.agent.v1.ProbeResults.latency_responder:type_name -> catboat.agent.v1.LatencyResponderStatus
+	2,   // 53: catboat.agent.v1.ProbeResult.result:type_name -> catboat.agent.v1.Result
+	86,  // 54: catboat.agent.v1.ProbeResult.checked_at:type_name -> google.protobuf.Timestamp
+	21,  // 55: catboat.agent.v1.BudgetStatus.budgets:type_name -> catboat.agent.v1.BudgetUse
+	2,   // 56: catboat.agent.v1.EngineInstallEvent.result:type_name -> catboat.agent.v1.Result
+	27,  // 57: catboat.agent.v1.PrepareDeployment.managed_inbounds:type_name -> catboat.agent.v1.ManagedInbound
+	30,  // 58: catboat.agent.v1.PrepareDeployment.path_checks:type_name -> catboat.agent.v1.PathCheck
+	26,  // 59: catboat.agent.v1.PrepareDeployment.fallback_guards:type_name -> catboat.agent.v1.FallbackGuard
+	28,  // 60: catboat.agent.v1.ManagedInbound.users:type_name -> catboat.agent.v1.ManagedUser
+	86,  // 61: catboat.agent.v1.ManagedUser.expires_at:type_name -> google.protobuf.Timestamp
+	81,  // 62: catboat.agent.v1.ManagedUser.inbound_credentials:type_name -> catboat.agent.v1.ManagedUser.InboundCredentialsEntry
+	29,  // 63: catboat.agent.v1.ManagedUser.previous:type_name -> catboat.agent.v1.PreviousKey
+	82,  // 64: catboat.agent.v1.PreviousKey.inbound_credentials:type_name -> catboat.agent.v1.PreviousKey.InboundCredentialsEntry
+	86,  // 65: catboat.agent.v1.PreviousKey.until:type_name -> google.protobuf.Timestamp
+	27,  // 66: catboat.agent.v1.UsersSync.inbounds:type_name -> catboat.agent.v1.ManagedInbound
+	37,  // 67: catboat.agent.v1.QuotaBudgetUpdate.budgets:type_name -> catboat.agent.v1.QuotaBudget
+	86,  // 68: catboat.agent.v1.QuotaBudget.valid_from:type_name -> google.protobuf.Timestamp
+	86,  // 69: catboat.agent.v1.QuotaBudget.valid_until:type_name -> google.protobuf.Timestamp
+	83,  // 70: catboat.agent.v1.QuotaBudget.charge_factor_milli:type_name -> catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
+	37,  // 71: catboat.agent.v1.QuotaBudget.next_period:type_name -> catboat.agent.v1.QuotaBudget
+	3,   // 72: catboat.agent.v1.CredentialChange.action:type_name -> catboat.agent.v1.CredentialChange.Action
+	84,  // 73: catboat.agent.v1.CredentialChange.inbound_credentials:type_name -> catboat.agent.v1.CredentialChange.InboundCredentialsEntry
+	42,  // 74: catboat.agent.v1.ProbeConfig.nodes:type_name -> catboat.agent.v1.NodeProbe
+	43,  // 75: catboat.agent.v1.ProbeConfig.reality_targets:type_name -> catboat.agent.v1.RealityTargetProbe
+	41,  // 76: catboat.agent.v1.ProbeConfig.host:type_name -> catboat.agent.v1.HostProbe
+	46,  // 77: catboat.agent.v1.ProbeConfig.latency:type_name -> catboat.agent.v1.LatencyProbe
+	47,  // 78: catboat.agent.v1.LatencyProbe.targets:type_name -> catboat.agent.v1.LatencyTarget
+	2,   // 79: catboat.agent.v1.LatencyResult.result:type_name -> catboat.agent.v1.Result
+	86,  // 80: catboat.agent.v1.LatencyResult.checked_at:type_name -> google.protobuf.Timestamp
+	50,  // 81: catboat.agent.v1.RouteHealth.hops:type_name -> catboat.agent.v1.HopCheck
+	51,  // 82: catboat.agent.v1.RouteHealth.paths:type_name -> catboat.agent.v1.PathProbe
+	53,  // 83: catboat.agent.v1.RouteHealthReport.results:type_name -> catboat.agent.v1.RouteCheckResult
+	2,   // 84: catboat.agent.v1.RouteCheckResult.result:type_name -> catboat.agent.v1.Result
+	86,  // 85: catboat.agent.v1.RouteCheckResult.checked_at:type_name -> google.protobuf.Timestamp
+	85,  // 86: catboat.agent.v1.PolicySnapshot.charge_factor_milli:type_name -> catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
+	4,   // 87: catboat.agent.v1.AgentUpgradeEvent.stage:type_name -> catboat.agent.v1.AgentUpgradeEvent.Stage
+	2,   // 88: catboat.agent.v1.CertificateKeyReady.result:type_name -> catboat.agent.v1.Result
+	86,  // 89: catboat.agent.v1.InstallCertificate.not_after:type_name -> google.protobuf.Timestamp
+	65,  // 90: catboat.agent.v1.ServedCertificates.items:type_name -> catboat.agent.v1.ServedCertificate
+	86,  // 91: catboat.agent.v1.ServedCertificate.not_after:type_name -> google.protobuf.Timestamp
+	69,  // 92: catboat.agent.v1.UsageSnapshotBatch.snapshots:type_name -> catboat.agent.v1.UsageSnapshot
+	70,  // 93: catboat.agent.v1.UsageSnapshot.source:type_name -> catboat.agent.v1.UsageSource
+	86,  // 94: catboat.agent.v1.UsageSnapshot.interval_end:type_name -> google.protobuf.Timestamp
+	86,  // 95: catboat.agent.v1.UsageSource.started_at:type_name -> google.protobuf.Timestamp
+	73,  // 96: catboat.agent.v1.AgentAuditBatch.events:type_name -> catboat.agent.v1.AgentAuditEvent
+	86,  // 97: catboat.agent.v1.AgentAuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	76,  // 98: catboat.agent.v1.DeviceSourceBatch.hours:type_name -> catboat.agent.v1.DeviceSourceHour
+	86,  // 99: catboat.agent.v1.DeviceSourceHour.hour:type_name -> google.protobuf.Timestamp
+	2,   // 100: catboat.agent.v1.Decommissioned.result:type_name -> catboat.agent.v1.Result
+	5,   // 101: catboat.agent.v1.Enrollment.Enroll:input_type -> catboat.agent.v1.EnrollRequest
+	10,  // 102: catboat.agent.v1.AgentControl.Connect:input_type -> catboat.agent.v1.AgentEnvelope
+	66,  // 103: catboat.agent.v1.AgentControl.FetchArtifact:input_type -> catboat.agent.v1.FetchArtifactRequest
+	7,   // 104: catboat.agent.v1.AgentControl.RenewCertificate:input_type -> catboat.agent.v1.RenewCertificateRequest
+	68,  // 105: catboat.agent.v1.AgentControl.ReportUsage:input_type -> catboat.agent.v1.UsageSnapshotBatch
+	72,  // 106: catboat.agent.v1.AgentControl.ReportAudit:input_type -> catboat.agent.v1.AgentAuditBatch
+	75,  // 107: catboat.agent.v1.AgentControl.ReportDeviceSources:input_type -> catboat.agent.v1.DeviceSourceBatch
+	6,   // 108: catboat.agent.v1.Enrollment.Enroll:output_type -> catboat.agent.v1.EnrollResponse
+	11,  // 109: catboat.agent.v1.AgentControl.Connect:output_type -> catboat.agent.v1.ControllerEnvelope
+	67,  // 110: catboat.agent.v1.AgentControl.FetchArtifact:output_type -> catboat.agent.v1.ArtifactChunk
+	8,   // 111: catboat.agent.v1.AgentControl.RenewCertificate:output_type -> catboat.agent.v1.RenewCertificateResponse
+	71,  // 112: catboat.agent.v1.AgentControl.ReportUsage:output_type -> catboat.agent.v1.UsageAck
+	74,  // 113: catboat.agent.v1.AgentControl.ReportAudit:output_type -> catboat.agent.v1.AuditAck
+	77,  // 114: catboat.agent.v1.AgentControl.ReportDeviceSources:output_type -> catboat.agent.v1.DeviceSourceAck
+	108, // [108:115] is the sub-list for method output_type
+	101, // [101:108] is the sub-list for method input_type
+	101, // [101:101] is the sub-list for extension type_name
+	101, // [101:101] is the sub-list for extension extendee
+	0,   // [0:101] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }

@@ -32,6 +32,7 @@ import (
 
 	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
 	"github.com/packet-boats/catboat-agent/internal/auditlog"
+	"github.com/packet-boats/catboat-agent/internal/clockskew"
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 	"github.com/packet-boats/catboat-agent/internal/enroll"
 	"github.com/packet-boats/catboat-agent/internal/facts"
@@ -54,7 +55,11 @@ var HeartbeatInterval = 15 * time.Second
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "report_device_sources", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
-	"rollback_agent", "route_health", "previous_keys", "ipv6", "issued_certificates"}
+	"rollback_agent", "route_health", "previous_keys", "ipv6", "issued_certificates", "clock_offset", "virtualization"}
+
+// Capabilities are the controller messages this Agent handles, as its
+// heartbeat lists them.
+func Capabilities() []string { return slices.Clone(capabilities) }
 
 type Agent struct {
 	StateDir      string
@@ -92,8 +97,12 @@ type Agent struct {
 	ctl     *state.Controller
 	usage   *usage.Service
 	sys     sysstat.Reader // CPU, memory and disk for the heartbeat
-	audit   *auditlog.Log
-	sources *sources.Log
+	skew    clockskew.Meter
+	// clockSaved is the measurement last written to clockskew.File.
+	clockSaved   clockskew.Record
+	clockSavedAt time.Time
+	audit        *auditlog.Log
+	sources      *sources.Log
 	// reconnect is set when a session ends on purpose, after a renewal.
 	reconnect atomic.Bool
 	probeMu   sync.Mutex
@@ -239,6 +248,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			wait = time.Second
 		}
 		a.Log.Warn("control stream ended; reconnecting", "server", server, "err", err, "in", wait)
+		if clockskew.IsTimeError(err) {
+			a.clockTLSError(err)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
@@ -353,6 +365,7 @@ func (a *Agent) session(ctx context.Context, server string) error {
 	}
 	a.reportUpgrade()
 	a.reportCertificates()
+	a.audit.ImportInbox()
 	go a.report(sctx, "usage", func() error { return a.usage.Report(sctx, client) })
 	go a.report(sctx, "audit", func() error { return a.audit.Report(sctx, client) })
 	go a.report(sctx, "device sources", func() error { return a.sources.Report(sctx, client) })
@@ -369,6 +382,8 @@ func (a *Agent) session(ctx context.Context, server string) error {
 					cancel()
 					return
 				}
+				// Events catboat-agent diagnose left while connected.
+				a.audit.ImportInbox()
 				// A session can outlive half the certificate's lifetime.
 				// Streams opened later on this connection would still
 				// present the old certificate, so reconnect with the new one,
@@ -406,8 +421,9 @@ func (a *Agent) session(ctx context.Context, server string) error {
 		if err := a.checkTerm(msg); err != nil {
 			return err
 		}
-		if _, ok := msg.Body.(*agentv1.ControllerEnvelope_HeartbeatAck); ok {
+		if ack, ok := msg.Body.(*agentv1.ControllerEnvelope_HeartbeatAck); ok {
 			a.usage.Contact(ctx)
+			a.clockAck(ack.HeartbeatAck)
 			continue
 		}
 		select {
@@ -539,7 +555,7 @@ func (a *Agent) heartbeat() error {
 		AgentVersion:    a.Version,
 		Capabilities:    capabilities,
 		Facts:           facts.Collect(a.Version, a.SourceAddress, a.engineMode()),
-		SentAt:          timestamppb.Now(),
+		SentAt:          timestamppb.New(a.skew.Sent()),
 		LkgRevision:     a.driver.LKGRevision(),
 		Engine:          &agentv1.EngineStatus{Engine: singbox.EngineName},
 		AgentRelease:    a.agentRelease(),
@@ -549,6 +565,11 @@ func (a *Agent) heartbeat() error {
 		pid = 0
 	}
 	hb.System = a.sys.Read(a.StateDir, pid)
+	hostLimits(hb.System)
+	if off, _, _, ok := a.skew.Offset(); ok {
+		ms := off.Milliseconds()
+		hb.System.ClockOffsetMs = &ms
+	}
 	if rel != nil {
 		hb.Engine.Version = rel.EngineVersion
 		hb.Engine.Running = true

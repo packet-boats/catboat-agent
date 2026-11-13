@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
+	"github.com/packet-boats/catboat-agent/internal/virt"
 )
 
 // Engine modes, as HostFacts.engine_mode reports them.
@@ -31,6 +32,8 @@ func Collect(agentVersion, sourceAddress, engineMode string) *agentv1.HostFacts 
 		SourceAddress: sourceAddress,
 		InitSystem:    InitSystem(),
 		EngineMode:    engineMode,
+		// What it runs in does not change while the Agent runs.
+		Virtualization: virt.Detect(),
 	}
 	f.Distro, f.DistroVersion = Distro()
 	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {

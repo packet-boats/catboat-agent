@@ -29,6 +29,9 @@ const EngineName = "chantey"
 // binaryName is the engine binary's file name in its install directory.
 const binaryName = "chantey"
 
+// BinaryName is the engine's file name in its version directory.
+const BinaryName = binaryName
+
 // InstallError carries a stable code for the control plane.
 type InstallError struct {
 	Code   string

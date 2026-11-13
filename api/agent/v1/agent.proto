@@ -80,6 +80,13 @@ message HostFacts {
   // How the Agent runs the engine: "systemd_unit" or "child_process". Empty
   // at enrollment, before the Agent has started it.
   string engine_mode = 11;
+  // What the Host runs in: "kvm", "xen", "vmware", "hyperv", "other_vm",
+  // "lxc", "openvz", "systemd-nspawn", "docker", "podman",
+  // "other_container", "none" (no hypervisor or container) or "unknown".
+  // Read from files under /run, /proc and /sys and the CPU's hypervisor
+  // leaf, without running a program. Empty from Agents before
+  // virtualization.
+  string virtualization = 12;
 }
 
 message AgentEnvelope {
@@ -142,8 +149,16 @@ message ControllerEnvelope {
 // HeartbeatAck tells the Agent the control plane is reachable and its
 // database took the heartbeat: the last such moment is the Agent's last
 // contact for the offline rules of PolicySnapshot.
+//
+// With sent_at and heartbeat_sent_at the Agent measures how far its clock
+// is from the control plane's, as NTP does: heartbeat_sent_at (its own,
+// echoed) and the moment the ack arrives on its side, received_at and
+// sent_at on the control plane's. A control plane that does not send them
+// gets no clock_offset_ms.
 message HeartbeatAck {
   google.protobuf.Timestamp received_at = 1;
+  google.protobuf.Timestamp sent_at = 2;           // when the control plane sent this ack
+  google.protobuf.Timestamp heartbeat_sent_at = 3; // the acknowledged Heartbeat's sent_at, echoed
 }
 
 message Heartbeat {
@@ -957,6 +972,21 @@ message HostSystem {
   uint64 disk_available_bytes = 11;          // free to unprivileged users
   uint64 uptime_seconds = 12;
   uint64 engine_rss_bytes = 13;              // the engine's resident memory; 0 when it is not running
+  // The Agent's clock minus the control plane's, in milliseconds, from the
+  // last acknowledged heartbeat: positive when the Host's clock is ahead.
+  // Absent until a HeartbeatAck with sent_at arrived.
+  optional sint64 clock_offset_ms = 14;
+  // Whether the kernel considers the clock synchronized (adjtimex, no
+  // STA_UNSYNC); absent when the Agent cannot read it.
+  optional bool ntp_synchronized = 15;
+  string virtualization = 16;                // as HostFacts.virtualization
+  // The lowest CPU and memory limits of the cgroups the Agent can see, its
+  // own and those above it: cpu.max or cpu.cfs_quota_us over
+  // cpu.cfs_period_us, and memory.max or memory.limit_in_bytes. Absent
+  // when none of them sets one; limits above what the Agent sees can't be
+  // ruled out.
+  optional double cgroup_cpu_limit_cores = 17;
+  optional uint64 cgroup_memory_limit_bytes = 18;
 }
 
 // Decommission tells the Agent that its Host was removed from Catboat. The

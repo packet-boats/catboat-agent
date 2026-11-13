@@ -218,6 +218,19 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "diagnose":
+		fs := flag.NewFlagSet("diagnose", flag.ExitOnError)
+		dir := fs.String("state-dir", defaultStateDir, "state directory")
+		out := fs.String("output", "", "file to write; it must not exist (default: catboat-agent-diagnose-<time>.jsonl here)")
+		md := fs.Bool("markdown", false, "also write a Markdown summary, with .md in place of .jsonl")
+		network := fs.Bool("network", false, "also check DNS, TCP and TLS from this Host to the control plane")
+		showIPs := fs.Bool("show-ips", false, "keep IP addresses instead of numbering them")
+		fs.Parse(os.Args[2:])
+		if os.Geteuid() != 0 {
+			fmt.Fprintln(os.Stderr, "diagnose must run as root: it reads the Agent's state directory")
+			os.Exit(2)
+		}
+		os.Exit(diagnoseHost(ctx, *dir, *out, *md, *network, *showIPs))
 	case "version":
 		fmt.Println(version)
 	default:
@@ -364,5 +377,5 @@ supported. The Agent runs the engine as a child process.`
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: catboat-agent enroll|run|uninstall|version [flags]")
+	fmt.Fprintln(os.Stderr, "usage: catboat-agent enroll|run|diagnose|uninstall|version [flags]")
 }
