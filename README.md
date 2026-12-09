@@ -13,8 +13,12 @@ Hosts and to external Nodes, for the latency Route Studio shows, answers
 the other Hosts' checks, and checks the routes through its Host while they
 run.
 
-Licensed under Apache-2.0. Contributions need a DCO sign-off; see the
-`packet-boats/.github` repository for the contribution guide.
+Licensed under Apache-2.0; see `LICENSE` and `NOTICE`. Contributions need a
+DCO sign-off (`git commit -s`), which CI checks on every pull request; see
+the `packet-boats/.github` repository for the contribution guide.
+`THIRD_PARTY_NOTICES` lists the open-source modules built into the binary,
+with their licenses; CI fails when it is out of date, or when a module is
+under the GPL, LGPL or AGPL.
 
 ## Build
 
@@ -32,7 +36,8 @@ release/build.sh -v 1.0.0-alpha.1 -k <key>,<key> -o dist
 ```
 
 It writes `catboat-agent-<version>-linux-{amd64,arm64}.tar.gz`, each with the
-binary, `LICENSE` and `packaging/`, and their `SHA256SUMS`. It uses the Go
+binary, `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES` and `packaging/`, and their
+`SHA256SUMS`. It uses the Go
 toolchain named in `go.mod`, no cgo, `-trimpath` and no VCS stamp, symbol
 table or build ID, and packs with GNU tar (sorted names, owner 0, fixed
 modes, every time set to `SOURCE_DATE_EPOCH`, by default the commit time) and

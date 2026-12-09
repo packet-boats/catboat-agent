@@ -10,7 +10,8 @@
 # otherwise) this builds catboat-agent with VERSION and the trusted manifest
 # keys KEYS (base64 Ed25519 public keys, comma separated) built in, and writes
 # OUT/catboat-agent-VERSION-linux-ARCH.tar.gz holding catboat-agent-VERSION-
-# linux-ARCH/ with the binary, LICENSE and packaging/. Each archive's SHA-256
+# linux-ARCH/ with the binary, LICENSE, NOTICE, THIRD_PARTY_NOTICES and
+# packaging/. Each archive's SHA-256
 # is added to OUT/SHA256SUMS (OUT is dist/ by default).
 #
 # What makes it repeatable: the Go toolchain named in go.mod (fetched by the
@@ -62,7 +63,7 @@ for arch in $ARCHES; do
 	(cd "$HERE" && GOOS=linux GOARCH=$arch go build -trimpath -buildvcs=false \
 		-ldflags "-s -w -buildid= -X main.version=$VERSION -X main.trustedManifestKeys=$KEYS" \
 		-o "$d/catboat-agent" ./cmd/catboat-agent)
-	cp "$HERE/LICENSE" "$d/"
+	cp "$HERE/LICENSE" "$HERE/NOTICE" "$HERE/THIRD_PARTY_NOTICES" "$d/"
 	cp "$HERE/packaging/systemd/catboat-agent.service" "$d/packaging/systemd/"
 	cp "$HERE/packaging/openrc/catboat-agent" "$HERE/packaging/openrc/catboat-agent.logrotate" "$d/packaging/openrc/"
 	chmod 755 "$d/catboat-agent" "$d/packaging/openrc/catboat-agent"

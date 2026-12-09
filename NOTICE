@@ -1,0 +1,14 @@
+catboat-agent
+Copyright 2026 Packet Boats
+
+Licensed under the Apache License, Version 2.0; the license text is in
+LICENSE.
+
+The Agent runs its engine, Chantey or sing-box, as a separate program and
+talks to it only through the engine's local API, its configuration files
+and signals. No engine is part of this software; each comes with its own
+license and notices.
+
+The open-source Go modules built into the catboat-agent binary are listed,
+with their licenses, in THIRD_PARTY_NOTICES, which each release archive
+holds.
