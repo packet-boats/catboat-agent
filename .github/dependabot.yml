@@ -1,0 +1,16 @@
+# Dependabot opens a pull request when an action the workflows use has a
+# new release, pinned to the release's commit with its version in the
+# comment, and when a module of the CI checks tool (.github/tools) does.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /.github/tools
+    schedule:
+      interval: monthly
