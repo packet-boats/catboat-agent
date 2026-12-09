@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 env:
-  CHANTEY_VERSION: 1.14.4-chantey.1
-  CHANTEY_SHA256: c533f6ec8e09e2f6e93a45a0d89829fcb81abacd224724cc5a5a73a4ffab2804
+  CHANTEY_VERSION: 1.14.4-chantey.2
+  CHANTEY_SHA256: 616eba702b112a935e31d79ff67f5be768547016a042fb39de404dadae77b632
 
 jobs:
   test:
