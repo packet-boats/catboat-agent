@@ -1,0 +1,82 @@
+# Copyright 2026 Packet Boats
+# SPDX-License-Identifier: Apache-2.0
+#
+# Repository checks, with the tool in .github/tools:
+#
+#   workflows  every action pinned to a commit with its version in a
+#              comment, no checkout keeping its credentials, and no
+#              workflow granting write access by default
+#   licenses   no module under the GPL, LGPL or AGPL or a source-available
+#              license, and none from github.com/sagernet, in the binary or
+#              the tests (.github/licenses.json); THIRD_PARTY_NOTICES, which
+#              the release archives ship, is current
+#   dco        every commit of a pull request is signed off by its author
+#              (git commit -s): the Developer Certificate of Origin
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workflows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: .github/tools/go.mod
+          cache-dependency-path: .github/tools/go.sum
+      - name: the checks tool
+        working-directory: .github/tools
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+          go build -o "$RUNNER_TEMP/cichecks" .
+      - name: workflows
+        run: '"$RUNNER_TEMP/cichecks" workflows'
+
+  licenses:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: licenses and notices
+        run: |
+          (cd .github/tools && go build -o "$RUNNER_TEMP/cichecks" .)
+          "$RUNNER_TEMP/cichecks" licenses -goos linux -title "catboat-agent: third-party notices" -check-notices THIRD_PARTY_NOTICES
+
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: .github/tools/go.mod
+          cache-dependency-path: .github/tools/go.sum
+      - name: sign-offs
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          (cd .github/tools && go build -o "$RUNNER_TEMP/cichecks" .)
+          "$RUNNER_TEMP/cichecks" dco "$BASE" "$HEAD"

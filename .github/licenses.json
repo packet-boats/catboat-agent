@@ -1,0 +1,6 @@
+{
+  "about": "Policy of the CI license check (.github/tools, cichecks licenses). Nothing built into a binary or a test may be under the GPL, LGPL or AGPL or under a source-available license, and no module of github.com/sagernet (sing-box and sing) may be used at all. A license the check cannot recognise fails until someone reviews the module and adds it under exceptions with the license it is used under and why.",
+  "deny_licenses": ["GPL-*", "LGPL-*", "AGPL-*", "SSPL-*", "BUSL-*", "Elastic-*", "CC-BY-NC-*"],
+  "deny_modules": ["github.com/sagernet/"],
+  "exceptions": {}
+}
