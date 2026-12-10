@@ -1,8 +1,8 @@
 module github.com/packet-boats/catboat-agent
 
-go 1.24.0
+go 1.26.0
 
-toolchain go1.24.7
+toolchain go1.27.5
 
 require (
 	github.com/quic-go/quic-go v0.59.0
