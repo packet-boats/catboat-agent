@@ -86,25 +86,59 @@ func (p Probe) container() string {
 	if p.exists("/proc/vz") && !p.exists("/proc/bc") {
 		return OpenVZ
 	}
-	// systemd writes what started it in a container; most container
-	// managers set container= in the environment of the first process.
-	if v, ok := p.read("/run/systemd/container"); ok && v != "" {
-		return containerName(v)
-	}
-	if b, err := os.ReadFile(p.path("/proc/1/environ")); err == nil {
-		for _, kv := range bytes.Split(b, []byte{0}) {
-			if v, ok := bytes.CutPrefix(kv, []byte("container=")); ok && len(v) > 0 {
-				return containerName(string(v))
-			}
-		}
-	}
+	// What the container manager puts in place when it starts the
+	// container comes before files the image can carry: an image made for
+	// Docker can hold a /.dockerenv, or a /run/systemd/container saying
+	// docker (Ubuntu's do), and Podman, LXC and systemd-nspawn keep the
+	// image's /run unless something mounts a fresh one over it.
 	if p.exists("/run/.containerenv") {
 		return Podman
+	}
+	if v, ok := p.read("/run/host/container-manager"); ok {
+		if k, ok := knownContainer(v); ok {
+			return k
+		}
+	}
+	// Most container managers set container= in the environment of the
+	// first process.
+	env := p.initContainer()
+	if k, ok := knownContainer(env); ok {
+		return k
 	}
 	if p.exists("/.dockerenv") {
 		return Docker
 	}
+	// systemd writes what started it in a container here, but the file can
+	// also come with the image.
+	if v, ok := p.read("/run/systemd/container"); ok && v != "" {
+		return containerName(v)
+	}
+	if env != "" { // a container= this package has no kind for, such as oci
+		return OtherContainer
+	}
 	return ""
+}
+
+// initContainer is the first non-empty container= in the environment of
+// the first process, or "".
+func (p Probe) initContainer() string {
+	b, err := os.ReadFile(p.path("/proc/1/environ"))
+	if err != nil {
+		return ""
+	}
+	for _, kv := range bytes.Split(b, []byte{0}) {
+		if v, ok := bytes.CutPrefix(kv, []byte("container=")); ok && len(v) > 0 {
+			return string(v)
+		}
+	}
+	return ""
+}
+
+// knownContainer is containerName for the values that name a kind of their
+// own; ok is false for the rest, which containerName calls OtherContainer.
+func knownContainer(v string) (kind string, ok bool) {
+	kind = containerName(v)
+	return kind, kind != OtherContainer
 }
 
 func containerName(v string) string {

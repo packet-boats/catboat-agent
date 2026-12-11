@@ -52,6 +52,15 @@ func TestKind(t *testing.T) {
 		{"wsl", map[string]string{"/run/systemd/container": "wsl\n"}, bareCPUID, OtherContainer},
 		{"openvz", map[string]string{"/proc/vz/veinfo": ""}, bareCPUID, OpenVZ},
 		{"openvz node", map[string]string{"/proc/vz/veinfo": "", "/proc/bc/0/resources": ""}, bareCPUID, None},
+		// What the runtime sets wins over what an image made for Docker
+		// carries: Ubuntu's ships /run/systemd/container saying docker.
+		{"podman, image's systemd file", map[string]string{"/run/.containerenv": "engine=\"podman-5\"\n", "/proc/1/environ": "PATH=/bin\x00container=podman\x00", "/run/systemd/container": "docker\n"}, bareCPUID, Podman},
+		{"lxc, docker image's files", map[string]string{"/proc/1/environ": "PATH=/bin\x00container=lxc\x00", "/.dockerenv": "", "/run/systemd/container": "docker\n"}, bareCPUID, LXC},
+		{"docker, image's systemd file", map[string]string{"/.dockerenv": "", "/run/systemd/container": "docker\n"}, bareCPUID, Docker},
+		{"oci by environ, dockerenv", map[string]string{"/proc/1/environ": "container=oci\x00", "/.dockerenv": ""}, bareCPUID, Docker},
+		{"oci by environ", map[string]string{"/proc/1/environ": "container=oci\x00"}, bareCPUID, OtherContainer},
+		{"nspawn by environ", map[string]string{"/proc/1/environ": "container=systemd-nspawn\x00"}, bareCPUID, Nspawn},
+		{"podman by container-manager", map[string]string{"/run/host/container-manager": "podman\n"}, bareCPUID, Podman},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()
