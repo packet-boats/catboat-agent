@@ -149,6 +149,12 @@ type Driver struct {
 	running   *Release
 	startedAt int64
 	stopping  bool
+	// ready is set once the engine has finished starting. An exit before
+	// that is for the code starting it to handle, not for the watcher.
+	ready bool
+	// gen counts starts, adoptions and stops, so a restart after an exit can
+	// tell that something else has changed the engine since.
+	gen uint64
 }
 
 func (d *Driver) hooks() Hooks {
@@ -409,6 +415,8 @@ func (d *Driver) adopt(ctx context.Context, rel *Release, pid int, users map[str
 	exited := make(chan struct{})
 	d.mu.Lock()
 	d.cmd, d.adopted, d.exited, d.running, d.stopping, d.startedAt = nil, pid, exited, rel, false, 0
+	d.ready = false
+	d.gen++
 	d.mu.Unlock()
 	go d.watch(pid, exited)
 	if err := d.waitReady(ctx, rel, exited); err != nil {
@@ -429,6 +437,9 @@ func (d *Driver) adopt(ctx context.Context, rel *Release, pid int, users map[str
 			return err
 		}
 	}
+	if !d.markReady(exited) {
+		return errors.New("adopted engine exited")
+	}
 	d.Log.Info("adopted the running engine", "pid", pid, "revision", rel.Revision)
 	d.hooks().Started(v)
 	return nil
@@ -441,11 +452,11 @@ func (d *Driver) watch(pid int, exited chan struct{}) {
 	}
 	close(exited)
 	d.mu.Lock()
-	unexpected := d.adopted == pid && !d.stopping
-	rel := d.running
+	unexpected := d.adopted == pid && !d.stopping && d.ready
+	rel, gen := d.running, d.gen
 	d.mu.Unlock()
 	if unexpected && rel != nil {
-		d.restartAfterExit(rel, errors.New("adopted engine exited"))
+		d.restartAfterExit(rel, gen, errors.New("adopted engine exited"))
 	}
 }
 
@@ -677,6 +688,14 @@ func (d *Driver) SyncUsers(ctx context.Context, want map[string]map[string]strin
 func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map[string]string) error {
 	d.ssmMu.Lock()
 	defer d.ssmMu.Unlock()
+	return d.restartLocked(ctx, rel, users)
+}
+
+// restartLocked is restart with ssmMu held.
+func (d *Driver) restartLocked(ctx context.Context, rel *Release, users map[string]map[string]string) error {
+	d.mu.Lock()
+	d.gen++
+	d.mu.Unlock()
 	if prev := d.view(); prev.Release != nil {
 		d.hooks().BeforeStop(ctx, prev)
 	}
@@ -698,6 +717,7 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 		state.WriteJSON(d.pidFile(), pidRecord{PID: pid, Binary: bin}, 0o600)
 		d.mu.Lock()
 		d.cmd, d.adopted, d.exited, d.running, d.stopping, d.startedAt = nil, pid, exited, rel, false, 0
+		d.ready = false
 		d.mu.Unlock()
 		go d.watch(pid, exited)
 	} else {
@@ -722,6 +742,7 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 		state.WriteJSON(d.pidFile(), pidRecord{PID: cmd.Process.Pid, Binary: bin}, 0o600)
 		d.mu.Lock()
 		d.cmd, d.adopted, d.exited, d.running, d.stopping, d.startedAt = cmd, 0, exited, rel, false, 0
+		d.ready = false
 		d.mu.Unlock()
 		go d.wait(cmd, exited, logf)
 	}
@@ -749,8 +770,27 @@ func (d *Driver) restart(ctx context.Context, rel *Release, users map[string]map
 			return fail(fmt.Errorf("re-add users on %s: %w", in.InboundTag, err))
 		}
 	}
+	if !d.markReady(exited) {
+		return fail(errors.New("engine exited during start; see engine.log"))
+	}
 	d.hooks().Started(v)
 	return nil
+}
+
+// markReady records that the engine has finished starting, unless it has
+// already exited. It checks and sets under the same lock the watchers take
+// after an exit, so each exit is handled exactly once: by the code starting
+// the engine if it came first, by the watcher if it came after.
+func (d *Driver) markReady(exited chan struct{}) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	select {
+	case <-exited:
+		return false
+	default:
+	}
+	d.ready = true
+	return true
 }
 
 func (d *Driver) waitReady(ctx context.Context, rel *Release, exited chan struct{}) error {
@@ -808,36 +848,63 @@ func (d *Driver) waitReady(ctx context.Context, rel *Release, exited chan struct
 	}
 }
 
-// wait reaps the engine. An exit that the Agent did not ask for restarts the
-// same release and re-adds its users.
+// wait reaps the engine. An exit that the Agent did not ask for, after the
+// engine finished starting, restarts the same release and re-adds its users.
+// An exit during the start is left to the code starting it, which reports
+// the failure and, on a deploy, restores last-known-good.
 func (d *Driver) wait(cmd *exec.Cmd, exited chan struct{}, logf *os.File) {
 	err := cmd.Wait()
 	logf.Close()
 	close(exited)
 	d.mu.Lock()
-	unexpected := d.cmd == cmd && !d.stopping
-	rel := d.running
+	unexpected := d.cmd == cmd && !d.stopping && d.ready
+	rel, gen := d.running, d.gen
 	d.mu.Unlock()
 	if !unexpected || rel == nil {
 		return
 	}
-	d.restartAfterExit(rel, err)
+	d.restartAfterExit(rel, gen, err)
 }
 
-// restartAfterExit restarts an engine that exited on its own. Its counters
-// since the last poll are lost: at most one interval, never counted twice.
-func (d *Driver) restartAfterExit(rel *Release, cause error) {
+// restartDelay is how long an engine that exited on its own stays down
+// before it is started again. While starts fail the delay doubles, up to
+// restartDelayMax.
+var restartDelay, restartDelayMax = time.Second, time.Minute
+
+// restartAfterExit restarts an engine that exited on its own, trying again
+// while it fails to start. Its counters since the last poll are lost: at
+// most one interval, never counted twice. It gives up as soon as a deploy, a
+// rollback, Stop or Shutdown has changed the engine since generation gen.
+func (d *Driver) restartAfterExit(rel *Release, gen uint64, cause error) {
 	d.Log.Warn("engine exited unexpectedly, restarting", "err", cause)
 	d.mu.Lock()
-	d.running = nil // nothing to snapshot: the counters went with the process
-	d.mu.Unlock()
-	time.Sleep(time.Second)
-	users, uerr := d.loadUsers()
-	if uerr != nil {
-		users = usersOf(rel)
+	if d.gen == gen {
+		d.running = nil // nothing to snapshot: the counters went with the process
 	}
-	if err := d.restart(context.Background(), rel, users); err != nil {
-		d.Log.Error("engine restart failed", "err", err)
+	d.mu.Unlock()
+	for delay := restartDelay; ; delay = min(2*delay, restartDelayMax) {
+		time.Sleep(delay)
+		users, uerr := d.loadUsers()
+		if uerr != nil {
+			users = usersOf(rel)
+		}
+		d.ssmMu.Lock()
+		d.mu.Lock()
+		overtaken := d.gen != gen
+		d.mu.Unlock()
+		if overtaken {
+			d.ssmMu.Unlock()
+			return
+		}
+		err := d.restartLocked(context.Background(), rel, users)
+		d.mu.Lock()
+		gen = d.gen
+		d.mu.Unlock()
+		d.ssmMu.Unlock()
+		if err == nil {
+			return
+		}
+		d.Log.Error("engine restart failed; trying again", "err", err, "in", min(2*delay, restartDelayMax))
 	}
 }
 
@@ -1097,6 +1164,7 @@ func (d *Driver) Shutdown() {
 	}
 	d.mu.Lock()
 	d.stopping = true // the engine's exit from now on is not this process's to handle
+	d.gen++
 	d.mu.Unlock()
 }
 
@@ -1113,6 +1181,7 @@ func (d *Driver) Stop() {
 	d.stop()
 	d.mu.Lock()
 	d.running = nil
+	d.gen++
 	d.mu.Unlock()
 }
 

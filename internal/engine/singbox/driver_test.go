@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -197,6 +198,74 @@ func TestDriverActivateFailureRestoresLKG(t *testing.T) {
 	if d.LKGRevision() != 1 {
 		t.Fatalf("lkg revision %d, want 1", d.LKGRevision())
 	}
+	// The new release's exit during its start was the start's to handle: the
+	// engine that exited is not restarted over last-known-good afterwards.
+	_, pid, _ := d.Running()
+	time.Sleep(restartDelay + time.Second)
+	if _, got, _ := d.Running(); got != pid || runningRevision(d) != 1 || !listening(p1) {
+		t.Fatalf("after the rollback the driver runs engine %d with revision %d, want engine %d with revision 1", got, runningRevision(d), pid)
+	}
+}
+
+// An engine that exits on its own is started again, and again after a start
+// that fails, until it serves.
+func TestDriverRestartsAfterExit(t *testing.T) {
+	d, v := testDriver(t)
+	var logs lockedBuffer
+	d.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	defer func(a, b time.Duration) { restartDelay, restartDelayMax = a, b }(restartDelay, restartDelayMax)
+	restartDelay, restartDelayMax = 100*time.Millisecond, 400*time.Millisecond
+
+	p1 := freePort(t)
+	cfg1 := config(p1)
+	deploy(t, d, release(1, v, cfg1), cfg1)
+	_, pid, _ := d.Running()
+
+	// Kill the engine and hold its port, so the first starts after it fail.
+	syscall.Kill(pid, syscall.SIGKILL)
+	var l net.Listener
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var err error
+		if l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p1)); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the killed engine's port stays taken: %v", err)
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(logs.String(), "engine restart failed"); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			l.Close()
+			t.Fatal("no failed restart while the port was taken")
+		}
+	}
+	l.Close()
+
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if _, got, _ := d.Running(); got != 0 && got != pid && runningRevision(d) == 1 && listening(p1) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("revision 1 is not serving again after the engine was killed\n%s", logs.String())
+		}
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (w *lockedBuffer) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *lockedBuffer) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
 }
 
 // A release that starts but is not committed (its path check failed) is
