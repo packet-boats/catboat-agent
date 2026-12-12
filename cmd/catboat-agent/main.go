@@ -13,6 +13,8 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -99,7 +101,7 @@ func main() {
 	case "run":
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		dir := fs.String("state-dir", defaultStateDir, "state directory")
-		src := fs.String("source-address", "", "local address to connect from (optional)")
+		src := fs.String("source-address", os.Getenv(sourceAddressEnv), "local address to connect from and listen on (optional; default $"+sourceAddressEnv+")")
 		meter := fs.String("meter-interfaces", "", "comma-separated interfaces metered as hop_interface (default: all but lo)")
 		devClock := fs.String("dev-clock-file", "", "development only: file holding a clock offset such as +26h")
 		devUsage := fs.Duration("dev-usage-interval", 0, "development only: how often usage is read and reported (default 10s)")
@@ -116,6 +118,10 @@ func main() {
 		} else if bin != "" {
 			log.Info("handing over to another Agent release", "binary", bin)
 			handOver(log, bin)
+		}
+		if err := checkSourceAddress(*src); err != nil {
+			log.Error("bad source address", "err", err)
+			os.Exit(2)
 		}
 		var engineSystemd bool
 		switch *unit {
@@ -378,4 +384,29 @@ supported. The Agent runs the engine as a child process.`
 
 func printUsage() {
 	fmt.Fprintln(os.Stderr, "usage: catboat-agent enroll|run|diagnose|uninstall|version [flags]")
+}
+
+// sourceAddressEnv pins the address the Agent and the engine connect from
+// and listen on, for a Host with more than one address: the next hop on a
+// route accepts this Host's links only from the addresses the control plane
+// knows for it. The systemd unit reads it from /etc/catboat/agent.env, the
+// OpenRC service from /etc/conf.d/catboat-agent.
+const sourceAddressEnv = "CATBOAT_AGENT_SOURCE_ADDRESS"
+
+// checkSourceAddress fails when a pinned source address is not an IP
+// address on this Host, as an address behind NAT is not: binding to it would
+// fail on every connection.
+func checkSourceAddress(a string) error {
+	if a == "" {
+		return nil
+	}
+	ip, err := netip.ParseAddr(a)
+	if err != nil {
+		return fmt.Errorf("%q is not an IP address", a)
+	}
+	l, err := net.Listen("tcp", netip.AddrPortFrom(ip, 0).String())
+	if err != nil {
+		return fmt.Errorf("%s is not an address of this Host (behind NAT, leave %s unset and set the Host's address on the control plane instead): %w", a, sourceAddressEnv, err)
+	}
+	return l.Close()
 }

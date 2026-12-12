@@ -7,6 +7,9 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
+# CATBOAT_AGENT_SOURCE_ADDRESS in /etc/catboat/agent.env pins the address the
+# Agent and the engine connect from, on a Host with more than one address.
+EnvironmentFile=-/etc/catboat/agent.env
 ExecStart=/usr/local/bin/catboat-agent run
 Restart=always
 RestartSec=2s

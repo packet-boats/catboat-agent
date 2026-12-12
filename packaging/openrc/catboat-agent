@@ -12,7 +12,9 @@
 name="Catboat Agent"
 description="Connects this host to the Catboat control plane and runs its engine"
 command=/usr/local/bin/catboat-agent
-command_args="run"
+# CATBOAT_AGENT_SOURCE_ADDRESS in /etc/conf.d/catboat-agent pins the address
+# the Agent and the engine connect from, on a Host with more than one address.
+command_args="run${CATBOAT_AGENT_SOURCE_ADDRESS:+ --source-address $CATBOAT_AGENT_SOURCE_ADDRESS}"
 supervisor=supervise-daemon
 respawn_delay=2
 respawn_max=0
