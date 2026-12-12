@@ -482,10 +482,25 @@ message HostProbe {
   bytes udp_token = 4;
 }
 
-// NodeProbe asks the Host that will dial an external Node to probe it.
+// NodeProbe asks the Host that will dial an external Node to probe it. The
+// Agent answers with one ProbeResult per property, each with target_id
+// node_id: tcp_connect, auth and, once the Node relays, egress_address and
+// fixed_egress (a second fetch saw the same address).
+//   kind "socks"  a SOCKS5 proxy: the greeting, the username and password
+//                 when username is set, and a CONNECT to echo_url's host.
+//   kind "http"   an HTTP proxy, from the Host's source address when one is
+//                 pinned: CONNECT to echo_url's host and port with Basic
+//                 authentication when username is set, then echo_url
+//                 through the tunnel. tcp_connect fails when the port
+//                 refuses TCP, the answer to CONNECT is not HTTP/1.x or
+//                 doesn't come, or the proxy answers another status than
+//                 2xx or 407; auth fails on 407. udp_relay always fails:
+//                 an HTTP proxy carries TCP only. Agents that list
+//                 "http_nodes" handle it.
+// error_detail says why in words, never with the password.
 message NodeProbe {
   string node_id = 1;
-  string kind = 2;                           // "socks"
+  string kind = 2;                           // "socks" or "http"
   string address = 3;                        // host:port
   string username = 4;
   string password = 5;
@@ -560,9 +575,13 @@ message LatencyProbe {
 //                 Host that dials the Node; without them the Agent offers
 //                 only "no authentication", and a Node's answer that no
 //                 method will do still times the greeting.
+//   kind "http"   address is an HTTP proxy Node. The Agent times
+//                 tcp_samples TCP handshakes and sends nothing on them: no
+//                 CONNECT and no credentials. Agents that don't list
+//                 "http_nodes" do the same for any kind they don't know.
 message LatencyTarget {
   string target_id = 1;                      // Host or Node ID
-  string kind = 2;                           // "host" or "socks"
+  string kind = 2;                           // "host", "socks" or "http"
   string address = 3;                        // host:port
   bytes token = 4;
   string username = 5;
@@ -624,7 +643,13 @@ message RouteHealth {
 //                 obfs_password, every packet is obfuscated with Salamander,
 //                 as the link's are (Hysteria2 links).
 //   kind "socks"  TCP, the SOCKS5 greeting and, with a username, the
-//                 authentication; no CONNECT (external Nodes).
+//                 authentication; no CONNECT (external SOCKS5 Nodes).
+//   kind "http_connect"
+//                 TCP, then CONNECT connect_target with Basic
+//                 authentication when username is set; the proxy must
+//                 answer 2xx. The Agent closes the tunnel without sending
+//                 anything through it (external HTTP proxy Nodes). Sent to
+//                 Agents that list "http_nodes".
 message HopCheck {
   string check_id = 1;
   string route_instance_id = 2;
@@ -638,6 +663,7 @@ message HopCheck {
   string obfs_password = 10;
   string username = 11;
   string password = 12;
+  string connect_target = 13;                // http_connect: host:port, the control plane's echo endpoint
 }
 
 // PathProbe checks a whole route from its entry, as PathCheck does after a
@@ -671,8 +697,10 @@ message RouteHealthReport {
 // RouteCheckResult is the latest result of one check. The counts are the
 // Agent's own, so a control plane that was away sees how long a failure
 // has lasted. error_code is one of timeout, refused, unreachable, tls,
-// certificate, quic, socks_greeting, socks_auth, path, egress_mismatch,
-// udp, echo_unreachable; error_detail says more, without secrets.
+// certificate, quic, socks_greeting, socks_auth, http_proxy (no HTTP/1.x
+// answer to CONNECT), http_auth (407), http_refused (another status than
+// 2xx), path, egress_mismatch, udp, echo_unreachable; error_detail says
+// more, without secrets.
 message RouteCheckResult {
   string check_id = 1;
   string route_instance_id = 2;

@@ -174,7 +174,7 @@ func (r *Responder) serveUDP(c net.PacketConn) {
 
 // Target is one Host or Node to time.
 type Target struct {
-	Kind               string // "host" or "socks"
+	Kind               string // "host", "socks", or "http" and any other: TCP handshakes only
 	Address            string // host:port
 	Token              []byte
 	Username, Password string

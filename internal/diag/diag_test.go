@@ -27,6 +27,7 @@ const (
 	realityPK = "uJ8sK2mN4pQ6rT8vX0zB2dF4hJ6lN8pR0tV2xZ4bD6f"
 	vlessUUID = "6c1f2a5e-9b3d-4e7f-8a2c-1d0e3f4a5b6c"
 	keyLine   = "MHcCAQEEIBkg4LVWM9nuwNSk3yByxZpYRTBnVJk5jOWZhBhcVbUKoAoGCCqGSM49"
+	proxyPass = "http-proxy-pass-7Qx2v"
 )
 
 func writeFile(t *testing.T, p, body string) {
@@ -46,6 +47,7 @@ func fixture(t *testing.T) (state, proc string) {
 	rel := filepath.Join(state, "releases", "3")
 	writeFile(t, filepath.Join(rel, "config.json"), `{"inbounds":[{"type":"shadowsocks","tag":"ingress-r1","listen_port":8443,"password":"`+linkPSK+`"},
 	  {"type":"vless","tag":"link-r1","listen_port":9443,"users":[{"name":"c1","uuid":"`+vlessUUID+`"}],"tls":{"reality":{"private_key":"`+realityPK+`"}}}],
+	  "outbounds":[{"type":"http","tag":"egress-r1","server":"198.51.100.7","server_port":3128,"username":"exit","password":"`+proxyPass+`"}],
 	  "services":[{"type":"api","tag":"api","listen_port":19090,"secret":"api-secret-value"}]}`)
 	writeFile(t, filepath.Join(rel, "meta.json"), `{"revision":3,"config_digest":"`+strings.Repeat("d", 64)+`","engine_version":"1.14.4","managed_inbounds":[{"tag":"ingress-r1","static_users":{"c1":"`+linkPSK+`"}}]}`)
 	os.Symlink(rel, filepath.Join(state, "current"))
@@ -105,6 +107,7 @@ func TestDiagnose(t *testing.T) {
 			`time=2026-11-13T08:00:01Z level=WARN msg="device key in a log line" key=` + devKey,
 			`time=2026-11-13T08:00:02Z level=WARN msg=oops detail="psk ` + linkPSK + ` uuid ` + vlessUUID + `"`,
 			`time=2026-11-13T08:00:03Z level=INFO msg="webhook" url=https://hooks.example.com/x?password=hunter2 header="Authorization: Bearer abc.def.ghi"`,
+			`time=2026-11-13T08:00:04Z level=WARN msg="engine: outbound/http[egress-r1]: proxy auth ` + proxyPass + ` failed"`,
 		}, nil
 	}
 	out := filepath.Join(t.TempDir(), "d.jsonl")
@@ -120,7 +123,7 @@ func TestDiagnose(t *testing.T) {
 	for _, f := range []string{out, diagnose.MarkdownPath(out)} {
 		b, _ := os.ReadFile(f)
 		s := string(b)
-		for _, secret := range []string{devKey, linkPSK, realityPK, vlessUUID, keyLine, "api-secret-value", "hunter2", "abc.def.ghi", "203.0.113.10"} {
+		for _, secret := range []string{devKey, linkPSK, realityPK, vlessUUID, keyLine, "api-secret-value", "hunter2", "abc.def.ghi", "203.0.113.10", proxyPass} {
 			for _, form := range []string{secret, base64.StdEncoding.EncodeToString([]byte(secret)), base64.RawURLEncoding.EncodeToString([]byte(secret))} {
 				if strings.Contains(s, form) {
 					t.Errorf("%s holds %q", filepath.Base(f), form)
@@ -185,7 +188,7 @@ func TestDiagnose(t *testing.T) {
 func TestSecrets(t *testing.T) {
 	state, _ := fixture(t)
 	got := strings.Join(Secrets(state), "\n")
-	for _, s := range []string{devKey, linkPSK, realityPK, vlessUUID, keyLine, "api-secret-value"} {
+	for _, s := range []string{devKey, linkPSK, realityPK, vlessUUID, keyLine, "api-secret-value", proxyPass} {
 		if !strings.Contains(got, s) {
 			t.Errorf("%q not among the secrets", s)
 		}

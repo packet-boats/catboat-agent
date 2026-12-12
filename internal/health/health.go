@@ -363,7 +363,7 @@ func (r *Runner) send(results []*agentv1.RouteCheckResult) {
 func (r *Runner) runHop(ctx context.Context, h *agentv1.HopCheck) *agentv1.RouteCheckResult {
 	res := &agentv1.RouteCheckResult{CheckId: h.CheckId, RouteInstanceId: h.RouteInstanceId, Kind: "hop", SegmentIndex: h.SegmentIndex}
 	took, err := r.hop(ctx, probe.Hop{Kind: h.Kind, Address: h.Address, ServerName: h.ServerName, ALPN: h.Alpn,
-		SPKISHA256: h.SpkiSha256, ObfsPassword: h.ObfsPassword, Username: h.Username, Password: h.Password}, r.Source)
+		SPKISHA256: h.SpkiSha256, ObfsPassword: h.ObfsPassword, Username: h.Username, Password: h.Password, ConnectTarget: h.ConnectTarget}, r.Source)
 	res.CheckedAt = timestamppb.New(r.now())
 	if err != nil {
 		res.Result, res.ErrorCode, res.ErrorDetail = agentv1.Result_RESULT_FAILED, code(err), err.Error()

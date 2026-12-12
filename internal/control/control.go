@@ -56,7 +56,7 @@ var capabilities = []string{"install_engine", "prepare", "activate", "verify", "
 	"budgets", "policy", "close", "report_usage", "report_audit", "report_device_sources", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
 	"rollback_agent", "route_health", "previous_keys", "ipv6", "issued_certificates", "clock_offset", "virtualization",
-	"remove_certificates"}
+	"remove_certificates", "http_nodes"}
 
 // Capabilities are the controller messages this Agent handles, as its
 // heartbeat lists them.
@@ -1099,11 +1099,16 @@ func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1
 		results = append(results, a.hostProbes(ctx, p.Host)...)
 	}
 	for _, n := range p.Nodes {
-		if n.Kind != "socks" {
+		var r probe.NodeResult
+		switch n.Kind {
+		case "socks":
+			r = probe.SOCKS5(ctx, n.Address, n.Username, n.Password, n.EchoUrl, a.ca)
+		case "http":
+			r = probe.HTTPProxy(ctx, n.Address, n.Username, n.Password, n.EchoUrl, a.ca, a.SourceAddress)
+		default:
 			results = append(results, &agentv1.ProbeResult{TargetId: n.NodeId, Property: "tcp_connect", Result: agentv1.Result_RESULT_FAILED, ErrorDetail: "probe kind not supported: " + n.Kind, CheckedAt: timestamppb.Now()})
 			continue
 		}
-		r := probe.SOCKS5(ctx, n.Address, n.Username, n.Password, n.EchoUrl, a.ca)
 		now := timestamppb.Now()
 		results = append(results,
 			result(n.NodeId, "tcp_connect", r.TCPConnect, "", now, 0),
@@ -1115,6 +1120,12 @@ func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1
 				result(n.NodeId, "fixed_egress", r.FixedEgress, r.EgressAddress, now, 0),
 			)
 		}
+		if n.Kind == "http" {
+			// CONNECT carries TCP only.
+			results = append(results, result(n.NodeId, "udp_relay", errors.New("an HTTP proxy carries TCP only"), "", now, 0))
+		}
+		a.Log.Info("probed an external Node", "node", n.NodeId, "kind", n.Kind, "address", n.Address,
+			"tcp_connect", r.TCPConnect == nil, "auth", r.Auth == nil, "egress", r.EgressAddress)
 	}
 	out := &agentv1.ProbeResults{Results: results}
 	if p.Latency != nil {

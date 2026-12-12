@@ -281,7 +281,7 @@ func TestEngineChecks(t *testing.T) {
 		defer l.Close()
 		return l.Addr().(*net.TCPAddr).Port
 	}
-	trojanPort, hy2Port, socksPort := free("tcp"), free("udp"), free("tcp")
+	trojanPort, hy2Port, socksPort, httpPort := free("tcp"), free("udp"), free("tcp"), free("tcp")
 	tlsConf := map[string]any{"enabled": true, "certificate_path": filepath.Join(dir, "cert.pem"), "key_path": filepath.Join(dir, "key.pem")}
 	withALPN := func(alpn string) map[string]any {
 		c := map[string]any{"alpn": []string{alpn}}
@@ -300,6 +300,9 @@ func TestEngineChecks(t *testing.T) {
 				"obfs": map[string]any{"type": "salamander", "password": "obfs-password"}},
 			map[string]any{"type": "socks", "tag": "probe", "listen": "127.0.0.1", "listen_port": socksPort,
 				"users": []any{map[string]any{"username": "probe", "password": "probe-password"}}},
+			// An external HTTP proxy Node, as the engine runs one.
+			map[string]any{"type": "http", "tag": "http-node", "listen": "127.0.0.1", "listen_port": httpPort,
+				"users": []any{map[string]any{"username": "exit", "password": "http-node-password"}}},
 		},
 		"outbounds": []any{map[string]any{"type": "direct", "tag": "direct"}},
 	}
@@ -349,6 +352,24 @@ func TestEngineChecks(t *testing.T) {
 	}
 	if _, _, err := EchoPath(ctx, at(socksPort), "probe", "wrong", echo.URL, echo.Certificate()); err == nil {
 		t.Error("path with the wrong probe password succeeded")
+	}
+
+	// An HTTP proxy Node: the probe over a CONNECT tunnel, and the hop
+	// check's CONNECT alone.
+	echoTarget, _ := EchoTarget(echo.URL)
+	if r := HTTPProxy(ctx, at(httpPort), "exit", "http-node-password", echo.URL, echo.Certificate(), ""); r.TCPConnect != nil || r.Auth != nil ||
+		r.EgressAddress != "127.0.0.1" || r.FixedEgress != nil {
+		t.Errorf("HTTP proxy probe: %+v", r)
+	}
+	if r := HTTPProxy(ctx, at(httpPort), "exit", "wrong", echo.URL, echo.Certificate(), ""); r.TCPConnect != nil ||
+		r.Auth == nil || r.Auth.Error() != "the proxy rejected the username or password (407 Proxy Authentication Required)" {
+		t.Errorf("HTTP proxy probe with the wrong password: %+v", r)
+	}
+	if _, err := CheckHop(ctx, Hop{Kind: "http_connect", Address: at(httpPort), Username: "exit", Password: "http-node-password", ConnectTarget: echoTarget}, ""); err != nil {
+		t.Errorf("HTTP proxy CONNECT: %v", err)
+	}
+	if _, err := CheckHop(ctx, Hop{Kind: "http_connect", Address: at(httpPort), Username: "exit", Password: "wrong", ConnectTarget: echoTarget}, ""); failureCode(err) != CodeHTTPAuth {
+		t.Errorf("HTTP proxy CONNECT with the wrong password: %v, want %s", err, CodeHTTPAuth)
 	}
 
 	// UDP through the probe inbound to a UDP echo in HostProbe's format.

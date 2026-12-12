@@ -27,9 +27,9 @@ type Echo struct {
 	IP string `json:"ip"`
 }
 
-// SOCKSResult is the outcome of one SOCKS5 probe.
-type SOCKSResult struct {
-	TCPConnect    error // the proxy port accepts TCP
+// NodeResult is the outcome of one probe of an external Node.
+type NodeResult struct {
+	TCPConnect    error // the proxy port accepts TCP and, for an HTTP proxy, CONNECT
 	Auth          error // the proxy accepts the credentials and relays
 	EgressAddress string
 	// FixedEgress is nil when a second check saw the same egress address. A
@@ -40,8 +40,8 @@ type SOCKSResult struct {
 
 // SOCKS5 probes an external SOCKS5 Node: TCP reachability, authentication and
 // the egress address the echo endpoint sees.
-func SOCKS5(ctx context.Context, addr, user, pass, echoURL string, ca *x509.Certificate) SOCKSResult {
-	var r SOCKSResult
+func SOCKS5(ctx context.Context, addr, user, pass, echoURL string, ca *x509.Certificate) NodeResult {
+	var r NodeResult
 	d := net.Dialer{Timeout: 5 * time.Second}
 	c, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {

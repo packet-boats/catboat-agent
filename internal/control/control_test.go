@@ -4,6 +4,7 @@
 package control
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -12,10 +13,14 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -382,5 +387,94 @@ func TestRemoveCertificates(t *testing.T) {
 	evs = a.audit.Pending(10)
 	if len(evs) != 3 || evs[2].ResourceID != ids[0] || evs[2].Outcome != "failed" || evs[2].Reason == "" {
 		t.Fatalf("failed removal: %+v", evs[len(evs)-1])
+	}
+}
+
+// httpProxy is an HTTP proxy that wants Basic authentication and tunnels
+// CONNECTs.
+func httpProxy(t *testing.T, user, pass string) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				if req.Header.Get("Proxy-Authorization") != want {
+					io.WriteString(c, "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+					return
+				}
+				up, err := net.Dial("tcp", req.Host)
+				if err != nil {
+					io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+					return
+				}
+				defer up.Close()
+				io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
+				go io.Copy(up, br)
+				io.Copy(c, up)
+			}()
+		}
+	}()
+	return l.Addr().String()
+}
+
+func TestHTTPNodeProbe(t *testing.T) {
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		io.WriteString(w, `{"ip":"`+host+`"}`)
+	}))
+	defer echo.Close()
+	const pass = "proxy-password-that-must-not-show"
+	addr := httpProxy(t, "exit", pass)
+	var logs bytes.Buffer
+	a := &Agent{Log: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	if !slices.Contains(Capabilities(), "http_nodes") {
+		t.Fatal("the Agent doesn't say it handles HTTP proxy Nodes")
+	}
+	probeNode := func(id, password, kind string) map[string]*agentv1.ProbeResult {
+		reply := a.dispatch(context.Background(), &agentv1.ControllerEnvelope{OperationId: id, Body: &agentv1.ControllerEnvelope_Probes{
+			Probes: &agentv1.ProbeConfig{Nodes: []*agentv1.NodeProbe{{NodeId: id, Kind: kind, Address: addr, Username: "exit", Password: password, EchoUrl: echo.URL + "/v1/echo"}}}}})
+		out := map[string]*agentv1.ProbeResult{}
+		for _, r := range reply.GetProbes().GetResults() {
+			if r.TargetId != id {
+				t.Errorf("result for %s: %v", r.TargetId, r)
+			}
+			out[r.Property] = r
+			if strings.Contains(r.ErrorDetail, pass) || strings.Contains(r.Value, pass) {
+				t.Errorf("%s holds the password: %v", r.Property, r)
+			}
+		}
+		return out
+	}
+	ok := agentv1.Result_RESULT_OK
+	got := probeNode("n1", pass, "http")
+	if got["tcp_connect"].GetResult() != ok || got["auth"].GetResult() != ok || got["egress_address"].GetValue() != "127.0.0.1" ||
+		got["fixed_egress"].GetResult() != ok || got["udp_relay"].GetResult() != agentv1.Result_RESULT_FAILED ||
+		got["udp_relay"].GetErrorDetail() != "an HTTP proxy carries TCP only" || got["ipv6_egress"] != nil {
+		t.Errorf("right password: %v", got)
+	}
+	got = probeNode("n2", "wrong", "http")
+	if got["tcp_connect"].GetResult() != ok || got["auth"].GetResult() != agentv1.Result_RESULT_FAILED ||
+		got["auth"].GetErrorDetail() != "the proxy rejected the username or password (407 Proxy Authentication Required)" || got["egress_address"] != nil {
+		t.Errorf("wrong password: %v", got)
+	}
+	if got := probeNode("n3", pass, "shadowsocks"); got["tcp_connect"].GetErrorDetail() != "probe kind not supported: shadowsocks" {
+		t.Errorf("unknown kind: %v", got)
+	}
+	if strings.Contains(logs.String(), pass) || !strings.Contains(logs.String(), "probed an external Node") {
+		t.Errorf("logs:\n%s", logs.String())
 	}
 }

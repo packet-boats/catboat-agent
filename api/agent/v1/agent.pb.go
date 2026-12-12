@@ -3676,11 +3676,28 @@ func (x *HostProbe) GetUdpToken() []byte {
 	return nil
 }
 
-// NodeProbe asks the Host that will dial an external Node to probe it.
+// NodeProbe asks the Host that will dial an external Node to probe it. The
+// Agent answers with one ProbeResult per property, each with target_id
+// node_id: tcp_connect, auth and, once the Node relays, egress_address and
+// fixed_egress (a second fetch saw the same address).
+//
+//	kind "socks"  a SOCKS5 proxy: the greeting, the username and password
+//	              when username is set, and a CONNECT to echo_url's host.
+//	kind "http"   an HTTP proxy, from the Host's source address when one is
+//	              pinned: CONNECT to echo_url's host and port with Basic
+//	              authentication when username is set, then echo_url
+//	              through the tunnel. tcp_connect fails when the port
+//	              refuses TCP, the answer to CONNECT is not HTTP/1.x or
+//	              doesn't come, or the proxy answers another status than
+//	              2xx or 407; auth fails on 407. udp_relay always fails:
+//	              an HTTP proxy carries TCP only. Agents that list
+//	              "http_nodes" handle it.
+//
+// error_detail says why in words, never with the password.
 type NodeProbe struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`       // "socks"
+	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`       // "socks" or "http"
 	Address       string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"` // host:port
 	Username      string                 `protobuf:"bytes,4,opt,name=username,proto3" json:"username,omitempty"`
 	Password      string                 `protobuf:"bytes,5,opt,name=password,proto3" json:"password,omitempty"`
@@ -4047,10 +4064,14 @@ func (x *LatencyProbe) GetTargets() []*LatencyTarget {
 //	              Host that dials the Node; without them the Agent offers
 //	              only "no authentication", and a Node's answer that no
 //	              method will do still times the greeting.
+//	kind "http"   address is an HTTP proxy Node. The Agent times
+//	              tcp_samples TCP handshakes and sends nothing on them: no
+//	              CONNECT and no credentials. Agents that don't list
+//	              "http_nodes" do the same for any kind they don't know.
 type LatencyTarget struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	TargetId   string                 `protobuf:"bytes,1,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"` // Host or Node ID
-	Kind       string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`                         // "host" or "socks"
+	Kind       string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`                         // "host", "socks" or "http"
 	Address    string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`                   // host:port
 	Token      []byte                 `protobuf:"bytes,4,opt,name=token,proto3" json:"token,omitempty"`
 	Username   string                 `protobuf:"bytes,5,opt,name=username,proto3" json:"username,omitempty"`
@@ -4400,7 +4421,13 @@ func (x *RouteHealth) GetUdpIntervalSeconds() uint32 {
 //	              obfs_password, every packet is obfuscated with Salamander,
 //	              as the link's are (Hysteria2 links).
 //	kind "socks"  TCP, the SOCKS5 greeting and, with a username, the
-//	              authentication; no CONNECT (external Nodes).
+//	              authentication; no CONNECT (external SOCKS5 Nodes).
+//	kind "http_connect"
+//	              TCP, then CONNECT connect_target with Basic
+//	              authentication when username is set; the proxy must
+//	              answer 2xx. The Agent closes the tunnel without sending
+//	              anything through it (external HTTP proxy Nodes). Sent to
+//	              Agents that list "http_nodes".
 type HopCheck struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	CheckId         string                 `protobuf:"bytes,1,opt,name=check_id,json=checkId,proto3" json:"check_id,omitempty"`
@@ -4415,6 +4442,7 @@ type HopCheck struct {
 	ObfsPassword    string                 `protobuf:"bytes,10,opt,name=obfs_password,json=obfsPassword,proto3" json:"obfs_password,omitempty"`
 	Username        string                 `protobuf:"bytes,11,opt,name=username,proto3" json:"username,omitempty"`
 	Password        string                 `protobuf:"bytes,12,opt,name=password,proto3" json:"password,omitempty"`
+	ConnectTarget   string                 `protobuf:"bytes,13,opt,name=connect_target,json=connectTarget,proto3" json:"connect_target,omitempty"` // http_connect: host:port, the control plane's echo endpoint
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -4529,6 +4557,13 @@ func (x *HopCheck) GetUsername() string {
 func (x *HopCheck) GetPassword() string {
 	if x != nil {
 		return x.Password
+	}
+	return ""
+}
+
+func (x *HopCheck) GetConnectTarget() string {
+	if x != nil {
+		return x.ConnectTarget
 	}
 	return ""
 }
@@ -4700,8 +4735,10 @@ func (x *RouteHealthReport) GetResults() []*RouteCheckResult {
 // RouteCheckResult is the latest result of one check. The counts are the
 // Agent's own, so a control plane that was away sees how long a failure
 // has lasted. error_code is one of timeout, refused, unreachable, tls,
-// certificate, quic, socks_greeting, socks_auth, path, egress_mismatch,
-// udp, echo_unreachable; error_detail says more, without secrets.
+// certificate, quic, socks_greeting, socks_auth, http_proxy (no HTTP/1.x
+// answer to CONNECT), http_auth (407), http_refused (another status than
+// 2xx), path, egress_mismatch, udp, echo_unreachable; error_detail says
+// more, without secrets.
 type RouteCheckResult struct {
 	state                 protoimpl.MessageState `protogen:"open.v1"`
 	CheckId               string                 `protobuf:"bytes,1,opt,name=check_id,json=checkId,proto3" json:"check_id,omitempty"`
@@ -7253,7 +7290,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x05paths\x18\x02 \x03(\v2\x1b.catboat.agent.v1.PathProbeR\x05paths\x120\n" +
 	"\x14hop_interval_seconds\x18\x03 \x01(\rR\x12hopIntervalSeconds\x122\n" +
 	"\x15path_interval_seconds\x18\x04 \x01(\rR\x13pathIntervalSeconds\x120\n" +
-	"\x14udp_interval_seconds\x18\x05 \x01(\rR\x12udpIntervalSeconds\"\xf4\x02\n" +
+	"\x14udp_interval_seconds\x18\x05 \x01(\rR\x12udpIntervalSeconds\"\x9b\x03\n" +
 	"\bHopCheck\x12\x19\n" +
 	"\bcheck_id\x18\x01 \x01(\tR\acheckId\x12*\n" +
 	"\x11route_instance_id\x18\x02 \x01(\tR\x0frouteInstanceId\x12#\n" +
@@ -7269,7 +7306,8 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\robfs_password\x18\n" +
 	" \x01(\tR\fobfsPassword\x12\x1a\n" +
 	"\busername\x18\v \x01(\tR\busername\x12\x1a\n" +
-	"\bpassword\x18\f \x01(\tR\bpassword\"\xdb\x02\n" +
+	"\bpassword\x18\f \x01(\tR\bpassword\x12%\n" +
+	"\x0econnect_target\x18\r \x01(\tR\rconnectTarget\"\xdb\x02\n" +
 	"\tPathProbe\x12\x19\n" +
 	"\bcheck_id\x18\x01 \x01(\tR\acheckId\x12*\n" +
 	"\x11route_instance_id\x18\x02 \x01(\tR\x0frouteInstanceId\x12#\n" +

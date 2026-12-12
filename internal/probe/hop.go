@@ -29,7 +29,7 @@ const HopTimeout = 5 * time.Second
 
 // Hop is one segment's next hop, as a HopCheck names it.
 type Hop struct {
-	Kind         string // tcp, tls, quic or socks
+	Kind         string // tcp, tls, quic, socks or http_connect
 	Address      string // host:port
 	ServerName   string
 	ALPN         []string
@@ -37,6 +37,9 @@ type Hop struct {
 	ObfsPassword string
 	Username     string
 	Password     string
+	// ConnectTarget is the host:port an http_connect check asks the proxy
+	// for a tunnel to.
+	ConnectTarget string
 }
 
 // Failure is why a check failed: a short code for the control plane to
@@ -61,6 +64,8 @@ func CheckHop(ctx context.Context, h Hop, source string) (time.Duration, error) 
 	case "tcp", "tls", "socks":
 	case "quic":
 		return checkQUIC(ctx, h, source)
+	case "http_connect":
+		return checkHTTPConnect(ctx, h, source)
 	default:
 		return 0, fail("unsupported", fmt.Errorf("hop check kind %q", h.Kind))
 	}
@@ -97,6 +102,27 @@ func CheckHop(ctx context.Context, h Hop, source string) (time.Duration, error) 
 		}
 	}
 	return time.Since(start), nil
+}
+
+// checkHTTPConnect asks an HTTP proxy for a tunnel to the hop's connect
+// target, with its credentials, and closes the tunnel without sending
+// anything through it.
+func checkHTTPConnect(ctx context.Context, h Hop, source string) (time.Duration, error) {
+	if h.ConnectTarget == "" {
+		return 0, fail("unsupported", errors.New("an http_connect check needs a target"))
+	}
+	start := time.Now()
+	wait := HopTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		wait = time.Until(dl)
+	}
+	c, err := DialHTTPProxy(ctx, h.Address, h.ConnectTarget, h.Username, h.Password, source, wait)
+	if err != nil {
+		return 0, err
+	}
+	took := time.Since(start)
+	c.Close()
+	return took, nil
 }
 
 // dialFailure sorts a dial error into timeout, refused or unreachable.

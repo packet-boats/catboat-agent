@@ -202,3 +202,29 @@ func TestChecksRunWhileOffline(t *testing.T) {
 		t.Fatalf("report on reconnect: %v", l)
 	}
 }
+
+// TestHTTPConnectHop checks that an http_connect hop reaches the check with
+// its target and credentials, and that its failure code is reported as the
+// check gave it.
+func TestHTTPConnectHop(t *testing.T) {
+	rec := &recorder{}
+	r := newRunner(t, rec)
+	var got probe.Hop
+	r.hop = func(ctx context.Context, h probe.Hop, source string) (time.Duration, error) {
+		got = h
+		return 0, &probe.Failure{Code: probe.CodeHTTPAuth, Err: errors.New("the proxy rejected the username or password (407 Proxy Authentication Required)")}
+	}
+	cfg := &agentv1.RouteHealth{Hops: []*agentv1.HopCheck{{CheckId: "h1", RouteInstanceId: "r1", SegmentIndex: 1, Kind: "http_connect",
+		Address: "192.0.2.9:3128", Username: "exit", Password: "proxy-password", ConnectTarget: "cp.example.com:443"}}}
+	if err := r.Set(cfg); err != nil {
+		t.Fatal(err)
+	}
+	r.Round(context.Background(), "hop")
+	if got.Kind != "http_connect" || got.Address != "192.0.2.9:3128" || got.ConnectTarget != "cp.example.com:443" || got.Username != "exit" || got.Password != "proxy-password" {
+		t.Fatalf("the check got %+v", got)
+	}
+	res := byID(rec.last())["hop/h1"]
+	if res.Result != agentv1.Result_RESULT_FAILED || res.ErrorCode != probe.CodeHTTPAuth || res.SegmentIndex != 1 {
+		t.Fatalf("result: %v", res)
+	}
+}

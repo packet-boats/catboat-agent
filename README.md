@@ -238,11 +238,40 @@ any firewall in front of them; nothing else needs it.
 
 Every five minutes the control plane asks each Agent to time 10 TCP
 handshakes to every other Host and to send 20 UDP checks, and every 30
-minutes to time 3 TCP handshakes, each with the SOCKS5 greeting, to every
-external Node. Only the Host that dials a Node is given its username and
-password, and adds the authentication; the others offer no authentication,
-and the Node's refusal still times the greeting. No CONNECT is sent to a
-Node.
+minutes to time 3 TCP handshakes to every external Node: to a SOCKS5 Node
+each with the SOCKS5 greeting, to an HTTP proxy Node the handshake alone.
+Only the Host that dials a SOCKS5 Node is given its username and password,
+and adds the authentication; the others offer no authentication, and the
+Node's refusal still times the greeting. An HTTP proxy Node is sent nothing
+on these connections, no credentials either. No CONNECT is sent to a Node.
+
+## External Node probes
+
+When a Node is added, or probed again, each Host that may dial it probes it,
+the way the engine dials it, and records:
+
+- `tcp_connect`: the proxy carries a TCP connection. For an HTTP proxy, the
+  port accepts TCP from the source address, when one is set, and the proxy
+  answers `CONNECT` to the control plane's echo endpoint with an HTTP/1.x
+  status other than 407.
+- `auth`: the proxy accepts the username and password (SOCKS5 sign-in, or
+  Basic authentication with `Proxy-Authorization`) and relays: the echo
+  endpoint answers through it.
+- `egress_address` and `fixed_egress`: the address the echo endpoint sees,
+  and whether a second fetch sees the same one.
+- `udp_relay`: false for an HTTP proxy, which carries TCP only.
+
+A failure says why in words, never with the password: for an HTTP proxy,
+`the proxy rejected the username or password (407 Proxy Authentication
+Required)`, `the proxy needs a username and password (407)` when none was
+given, `the proxy refused CONNECT to <echo host>:<port>: 403 Forbidden` for
+any other status (followed, when the echo endpoint's port isn't 443, by
+`Many proxies only allow CONNECT to port 443: allow port <port> on the
+proxy, or serve the control plane's echo endpoint on port 443`), `no answer to CONNECT within 10 s`, or `this doesn't look
+like an HTTP proxy` (with `this looks like a SOCKS5 proxy` when it answers
+the SOCKS5 greeting instead). The probe uses the Go standard library's HTTP
+reader; nothing is sent to anyone but the proxy and, through it, the echo
+endpoint.
 
 ## Route checks
 
@@ -257,7 +286,10 @@ has a Host or Node replaced:
   TCP connection only, since a REALITY inbound hands handshakes it doesn't
   know to its target site. No link password is sent. An external SOCKS5
   Node gets the greeting and the sign-in from the Host that dials it, and no
-  CONNECT.
+  CONNECT. An external HTTP proxy Node gets one `CONNECT` to the control
+  plane's echo endpoint with its credentials; the proxy must answer 2xx, and
+  the Agent closes the tunnel without sending anything through it. Agents
+  that list `http_nodes` run it; the control plane sends it to no other.
 - **End to end**, from the entry Host, about every minute: an HTTP request
   through the route's probe inbound, which listens on 127.0.0.1 only, to the
   control plane's echo endpoint, which answers with the address the request
@@ -338,7 +370,7 @@ and reports them as IPv4.
 | `internal/selinux` | SELinux's type for programs, for the engine and the Agent's releases under the state directory |
 | `internal/enroll`, `internal/identity` | enrollment, certificates, CA pinning |
 | `internal/uninstall` | `catboat-agent uninstall` |
-| `internal/probe` | SOCKS5, path, REALITY site and exit (UDP and IPv6) probes, and the segment checks (TCP, TLS, QUIC, SOCKS5 sign-in) |
+| `internal/probe` | SOCKS5 and HTTP proxy, path, REALITY site and exit (UDP and IPv6) probes, and the segment checks (TCP, TLS, QUIC, SOCKS5 sign-in, HTTP CONNECT) |
 | `internal/latency` | the latency responder and the round trips to Hosts and Nodes |
 | `internal/health` | the route checks: rounds, counts and reports |
 | `internal/sources` | each device key's source addresses per hour, queued on disk and reported |
