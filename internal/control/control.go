@@ -55,7 +55,8 @@ var HeartbeatInterval = 15 * time.Second
 var capabilities = []string{"install_engine", "prepare", "activate", "verify", "commit", "rollback", "credentials", "probes", "sync_users",
 	"budgets", "policy", "close", "report_usage", "report_audit", "report_device_sources", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
-	"rollback_agent", "route_health", "previous_keys", "ipv6", "issued_certificates", "clock_offset", "virtualization"}
+	"rollback_agent", "route_health", "previous_keys", "ipv6", "issued_certificates", "clock_offset", "virtualization",
+	"remove_certificates"}
 
 // Capabilities are the controller messages this Agent handles, as its
 // heartbeat lists them.
@@ -764,6 +765,9 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 		return a.selfSigned(b.GenerateCertificateKey)
 	case *agentv1.ControllerEnvelope_InstallCertificate:
 		return a.installCertificate(b.InstallCertificate)
+	case *agentv1.ControllerEnvelope_RemoveCertificates:
+		// Run again when resent: what it removes depends on the moment.
+		return a.removeCertificates(msg.OperationId, b.RemoveCertificates)
 	case *agentv1.ControllerEnvelope_Decommission:
 		return a.decommission(ctx, b.Decommission)
 	case *agentv1.ControllerEnvelope_UpgradeAgent, *agentv1.ControllerEnvelope_RollbackAgent:
@@ -852,6 +856,30 @@ func (a *Agent) installCertificate(m *agentv1.InstallCertificate) *agentv1.Agent
 		env.GetServedCertificates().Items = items
 	}
 	return env
+}
+
+// removeCertificates deletes the certificates the Host no longer needs,
+// records each in the local audit, and answers with the certificates the
+// Host still has.
+func (a *Agent) removeCertificates(op string, m *agentv1.RemoveCertificates) *agentv1.AgentEnvelope {
+	removed, err := a.driver.RemoveCertificates(m.KeepCertificateIds)
+	if err != nil {
+		a.Log.Error("could not remove the certificates the Host no longer needs", "err", err)
+	}
+	for _, c := range removed {
+		p := map[string]any{"operation_id": op, "had_chain": c.Serial != "", "serial": c.Serial, "not_after": nil}
+		if !c.NotAfter.IsZero() {
+			p["not_after"] = c.NotAfter.UTC().Format(time.RFC3339)
+		}
+		if c.Err != nil {
+			a.Log.Error("could not remove a certificate", "certificate", c.ID, "err", c.Err)
+			a.audit.Add("certificate.remove", "certificate", c.ID, "failed", c.Err.Error(), p)
+			continue
+		}
+		a.Log.Info("removed a certificate the Host no longer needs", "certificate", c.ID, "serial", c.Serial)
+		a.audit.Add("certificate.remove", "certificate", c.ID, "succeeded", "no longer used on this Host", p)
+	}
+	return a.servedCertificates()
 }
 
 // servedCertificates lists the certificates the engine can serve.

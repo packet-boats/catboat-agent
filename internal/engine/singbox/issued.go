@@ -46,6 +46,9 @@ func (d *Driver) CertificateRequest(id, keyType string, dnsNames []string, rotat
 	if !validID(id) {
 		return nil, spki, fmt.Errorf("certificate ID %q is not a UUID", id)
 	}
+	d.certMu.Lock()
+	defer d.certMu.Unlock()
+	defer d.touch(id)
 	if len(dnsNames) == 0 || len(dnsNames) > 100 {
 		return nil, spki, fmt.Errorf("a certificate needs 1 to 100 names, not %d", len(dnsNames))
 	}
@@ -110,6 +113,9 @@ func (d *Driver) InstallCertificate(id string, chainPEM, keyPEM []byte) (*Served
 	if !validID(id) {
 		return nil, fmt.Errorf("certificate ID %q is not a UUID", id)
 	}
+	d.certMu.Lock()
+	defer d.certMu.Unlock()
+	defer d.touch(id)
 	chain, leaf, err := parseChain(chainPEM)
 	if err != nil {
 		return nil, err
@@ -182,6 +188,8 @@ func (d *Driver) InstallCertificate(id string, chainPEM, keyPEM []byte) (*Served
 // ServedCertificates lists the certificates under the state directory
 // with their key, in ID order.
 func (d *Driver) ServedCertificates() ([]ServedCertificate, error) {
+	d.certMu.Lock()
+	defer d.certMu.Unlock()
 	root := filepath.Join(d.StateDir, "certificates")
 	ents, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {

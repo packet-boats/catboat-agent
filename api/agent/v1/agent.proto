@@ -143,6 +143,7 @@ message ControllerEnvelope {
     Decommission decommission = 30;          // the Host was removed from Catboat: clean up and stop
     AgentRollback rollback_agent = 31;       // go back to the Agent release kept on the Host
     RouteHealth route_health = 32;           // the route checks this Agent runs on its own; replaces the last set; no reply
+    RemoveCertificates remove_certificates = 33; // delete the certificates the Host no longer needs; answered with ServedCertificates
   }
 }
 
@@ -831,7 +832,8 @@ message InstallCertificate {
 // ServedCertificates lists the certificates the Host has, each with the
 // chain the engine serves. The Agent sends it on its own after it
 // connects, so that a certificate renewed while the Host was offline is
-// installed then, and as the answer to InstallCertificate.
+// installed then, and as the answer to InstallCertificate and
+// RemoveCertificates.
 message ServedCertificates {
   repeated ServedCertificate items = 1;
 }
@@ -843,6 +845,17 @@ message ServedCertificate {
   // In the answer to InstallCertificate: why it failed. The files in use
   // stay, so serial is still the previous chain's, or empty for none.
   string error_detail = 4;
+}
+
+// RemoveCertificates has the Agent delete the files of every certificate
+// under its state directory that is not in keep_certificate_ids, except one
+// that a configuration it may run names (the running one, last-known-good,
+// or one prepared but not yet committed), and one it made or installed in
+// the last ten minutes that no committed configuration names yet: a rollout
+// makes its certificates before it prepares the configuration that names
+// them. The answer is ServedCertificates.
+message RemoveCertificates {
+  repeated string keep_certificate_ids = 1;
 }
 
 message FetchArtifactRequest {

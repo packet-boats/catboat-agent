@@ -16,6 +16,8 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +30,7 @@ import (
 
 	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
 	"github.com/packet-boats/catboat-agent/internal/auditlog"
+	"github.com/packet-boats/catboat-agent/internal/clock"
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 	"github.com/packet-boats/catboat-agent/internal/latency"
 	"github.com/packet-boats/catboat-agent/internal/state"
@@ -294,5 +297,90 @@ func TestLatency(t *testing.T) {
 	}
 	if r := p.GetLatencyResponder(); r.GetPort() != port || !r.GetListening() || r.GetErrorDetail() != "" {
 		t.Errorf("responder: %v", r)
+	}
+}
+
+// RemoveCertificates deletes what the Host no longer needs, records each
+// removal in the local audit, and answers with what the Host still has.
+func TestRemoveCertificates(t *testing.T) {
+	dir := t.TempDir()
+	log := slog.New(slog.DiscardHandler)
+	a := &Agent{Log: log, dir: &state.Dir{Path: dir}, driver: &singbox.Driver{StateDir: dir, Log: log},
+		audit: &auditlog.Log{Dir: dir, Log: log}}
+	if !slices.Contains(Capabilities(), "remove_certificates") {
+		t.Fatal("the heartbeat does not offer remove_certificates")
+	}
+	ids := []string{"6f0c1a9e-3b2d-4c5e-8f70-112233445566", "7a1b2c3d-4e5f-4061-8273-8495a6b7c8d9", "8a1b2c3d-4e5f-4061-8273-8495a6b7c8d9"}
+	for _, id := range ids[:2] {
+		r := a.dispatch(context.Background(), &agentv1.ControllerEnvelope{OperationId: "op",
+			Body: &agentv1.ControllerEnvelope_GenerateCertificateKey{GenerateCertificateKey: &agentv1.GenerateCertificateKey{
+				CertificateId: id, SelfSigned: true}}}).GetCertificateKey()
+		if r.GetResult() != agentv1.Result_RESULT_OK {
+			t.Fatal(r)
+		}
+	}
+	r := a.dispatch(context.Background(), &agentv1.ControllerEnvelope{OperationId: "op",
+		Body: &agentv1.ControllerEnvelope_GenerateCertificateKey{GenerateCertificateKey: &agentv1.GenerateCertificateKey{
+			CertificateId: ids[2], DnsNames: []string{"edge.example.com"}}}}).GetCertificateKey()
+	if r.GetResult() != agentv1.Result_RESULT_OK {
+		t.Fatal(r)
+	}
+	remove := func(keep ...string) []*agentv1.ServedCertificate {
+		env := a.dispatch(context.Background(), &agentv1.ControllerEnvelope{OperationId: "op-rm",
+			Body: &agentv1.ControllerEnvelope_RemoveCertificates{RemoveCertificates: &agentv1.RemoveCertificates{KeepCertificateIds: keep}}})
+		if env.GetServedCertificates() == nil {
+			t.Fatalf("answer: %v", env)
+		}
+		return env.GetServedCertificates().GetItems()
+	}
+
+	// Just made: a rollout may be about to prepare a configuration that
+	// names them.
+	if got := remove(); len(got) != 2 || len(a.audit.Pending(10)) != 0 {
+		t.Fatalf("removed what was just made: %v", got)
+	}
+	offset := filepath.Join(t.TempDir(), "offset")
+	os.WriteFile(offset, []byte("11m"), 0o600)
+	clock.UseOffsetFile(offset)
+	t.Cleanup(func() { clock.UseOffsetFile("") })
+	got := remove(ids[0])
+	if len(got) != 1 || got[0].CertificateId != ids[0] || got[0].Serial == "" {
+		t.Fatalf("answer after the removal: %v", got)
+	}
+	for _, id := range ids[1:] {
+		if _, err := os.Stat(filepath.Join(dir, "certificates", id)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", id, err)
+		}
+	}
+	evs := a.audit.Pending(10)
+	if len(evs) != 2 {
+		t.Fatalf("audit events: %+v", evs)
+	}
+	for i, ev := range evs {
+		if ev.Action != "certificate.remove" || ev.ResourceType != "certificate" || ev.ResourceID != ids[i+1] || ev.Outcome != "succeeded" ||
+			ev.Payload["operation_id"] != "op-rm" {
+			t.Errorf("event %d: %+v", i, ev)
+		}
+	}
+	if evs[0].Payload["had_chain"] != true || evs[0].Payload["serial"] == "" || evs[0].Payload["not_after"] == nil {
+		t.Errorf("a certificate with a chain: %v", evs[0].Payload)
+	}
+	if evs[1].Payload["had_chain"] != false || evs[1].Payload["serial"] != "" || evs[1].Payload["not_after"] != nil {
+		t.Errorf("a key without its chain: %v", evs[1].Payload)
+	}
+
+	// One that can't be removed is recorded as a failure.
+	if os.Geteuid() == 0 {
+		return // root removes it anyway
+	}
+	stuck := filepath.Join(dir, "certificates", ids[0])
+	os.Chmod(stuck, 0o500)
+	t.Cleanup(func() { os.Chmod(stuck, 0o700) })
+	if got := remove(); len(got) != 1 {
+		t.Fatalf("answer after a failed removal: %v", got)
+	}
+	evs = a.audit.Pending(10)
+	if len(evs) != 3 || evs[2].ResourceID != ids[0] || evs[2].Outcome != "failed" || evs[2].Reason == "" {
+		t.Fatalf("failed removal: %+v", evs[len(evs)-1])
 	}
 }

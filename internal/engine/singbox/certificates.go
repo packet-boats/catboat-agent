@@ -52,6 +52,9 @@ func (d *Driver) SelfSignedCertificate(id, keyType string, dnsNames []string, ro
 	if !validID(id) {
 		return nil, fmt.Errorf("certificate ID %q is not a UUID", id)
 	}
+	d.certMu.Lock()
+	defer d.certMu.Unlock()
+	defer d.touch(id)
 	dir := d.certificateDir(id)
 	if !rotate {
 		if c, err := readCertificate(dir); err == nil {

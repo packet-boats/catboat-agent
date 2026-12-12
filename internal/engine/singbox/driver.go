@@ -142,6 +142,13 @@ type Driver struct {
 	// read, so a reading always belongs to the generation it is filed under.
 	ssmMu sync.Mutex
 
+	// certMu is held while certificate files are made, installed, listed
+	// or removed. pending holds the certificates made, kept or installed
+	// that no committed configuration named yet, with when that last
+	// happened; RemoveCertificates leaves them for a while.
+	certMu  sync.Mutex
+	pending map[string]time.Time
+
 	mu        sync.Mutex
 	cmd       *exec.Cmd
 	adopted   int // engine left running by an earlier Agent process
@@ -155,6 +162,13 @@ type Driver struct {
 	// gen counts starts, adoptions and stops, so a restart after an exit can
 	// tell that something else has changed the engine since.
 	gen uint64
+}
+
+func (d *Driver) logger() *slog.Logger {
+	if d.Log == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return d.Log
 }
 
 func (d *Driver) hooks() Hooks {
@@ -311,6 +325,16 @@ func (d *Driver) Commit(rev uint64) error {
 	dir := filepath.Join(d.releasesDir(), releaseName(running.Revision, running.ConfigDigest))
 	if err := swapLink(d.lkgLink(), dir); err != nil {
 		return err
+	}
+	// Last-known-good keeps the certificates it names from now on.
+	if ids, err := releaseCertificates(dir); err == nil {
+		d.certMu.Lock()
+		for id := range ids {
+			delete(d.pending, id)
+		}
+		d.certMu.Unlock()
+	} else {
+		d.logger().Warn("could not read the certificates last-known-good names", "err", err)
 	}
 	d.prune(dir)
 	return nil
@@ -1267,6 +1291,10 @@ type sbConfig struct {
 		Type       string `json:"type"`
 		Listen     string `json:"listen"`
 		ListenPort int    `json:"listen_port"`
+		TLS        *struct {
+			CertificatePath string `json:"certificate_path"`
+			KeyPath         string `json:"key_path"`
+		} `json:"tls"`
 	} `json:"inbounds"`
 	Services []struct {
 		Type       string `json:"type"`
