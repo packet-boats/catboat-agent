@@ -4,13 +4,63 @@
 # The engine driver tests and the install steps on every supported
 # distribution, each booted with its own systemd (test/distros/run.sh), and
 # the smoke test on Alpine with OpenRC (test/distros/alpine.sh).
+#
+# To save Actions minutes, these jobs skip a draft pull request (checks.yml
+# still runs) and a push to main of a commit that already passed them on its
+# pull request, as a fast-forward merge does (.github/ci-plan.sh, the plan
+# job). A newer push to a pull request cancels the run still going for the
+# older one. They also run only when a file they build or test changes (the
+# paths below): the Agent's command, the packages that enrollment and the
+# engine driver tests use, the protocol and manifest, packaging and
+# test/distros.
 name: distros
 
 on:
   push:
     branches: [main]
+    paths:
+      - 'cmd/**'
+      - 'api/**'
+      - 'manifest/**'
+      - 'internal/clock/**'
+      - 'internal/engine/**'
+      - 'internal/enroll/**'
+      - 'internal/facts/**'
+      - 'internal/identity/**'
+      - 'internal/selinux/**'
+      - 'internal/state/**'
+      - 'internal/virt/**'
+      - 'packaging/**'
+      - 'test/distros/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/distros.yml'
+      - '.github/ci-plan.sh'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'cmd/**'
+      - 'api/**'
+      - 'manifest/**'
+      - 'internal/clock/**'
+      - 'internal/engine/**'
+      - 'internal/enroll/**'
+      - 'internal/facts/**'
+      - 'internal/identity/**'
+      - 'internal/selinux/**'
+      - 'internal/state/**'
+      - 'internal/virt/**'
+      - 'packaging/**'
+      - 'test/distros/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/distros.yml'
+      - '.github/ci-plan.sh'
   workflow_dispatch:
+
+concurrency:
+  group: distros-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -23,7 +73,30 @@ env:
 # label (pb-aws, the temporary AWS runners), every job runs there; unset,
 # jobs run on GitHub's hosted runner.
 jobs:
+  plan:
+    # On a push to main, whether this commit already passed the jobs
+    # below on its pull request (.github/ci-plan.sh).
+    if: github.event_name == 'push'
+    runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          JOBS: distros alpine
+        run: sh .github/ci-plan.sh
+
   distros:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.run != 'false' && !github.event.pull_request.draft }}
     runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
@@ -49,6 +122,8 @@ jobs:
         run: tail -n 80 "$RUNNER_TEMP"/distros/*.log
 
   alpine:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.run != 'false' && !github.event.pull_request.draft }}
     runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:

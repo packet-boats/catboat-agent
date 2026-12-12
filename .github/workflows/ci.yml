@@ -3,13 +3,24 @@
 #
 # Vet and unit tests, with the engine driver tests run against the Chantey
 # release (CATBOAT_TEST_SINGBOX), and the unit tests for arm64.
+#
+# To save Actions minutes, these jobs skip a draft pull request (checks.yml
+# still runs) and a push to main of a commit that already passed them on its
+# pull request, as a fast-forward merge does (.github/ci-plan.sh, the plan
+# job). A newer push to a pull request cancels the run still going for the
+# older one.
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -22,7 +33,30 @@ env:
 # label (pb-aws, the temporary AWS runners), every job runs there; unset,
 # jobs run on GitHub's hosted runner.
 jobs:
+  plan:
+    # On a push to main, whether this commit already passed the jobs
+    # below on its pull request (.github/ci-plan.sh).
+    if: github.event_name == 'push'
+    runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          JOBS: test arm64
+        run: sh .github/ci-plan.sh
+
   test:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.run != 'false' && !github.event.pull_request.draft }}
     runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
@@ -45,6 +79,8 @@ jobs:
           go test -count=1 ./...
 
   arm64:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.run != 'false' && !github.event.pull_request.draft }}
     # Built for arm64 and unit-tested under QEMU's user emulation. The
     # driver tests with a real engine need an arm64 machine: under QEMU the
     # engine's command line is QEMU's, so the Agent would not adopt it.
