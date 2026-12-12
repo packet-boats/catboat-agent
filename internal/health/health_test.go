@@ -161,40 +161,32 @@ func TestSetKeepsCountsAndPersists(t *testing.T) {
 func TestChecksRunWhileOffline(t *testing.T) {
 	rec := &recorder{fail: true}
 	r := newRunner(t, rec)
-	var mu sync.Mutex
-	runs := 0
 	r.hop = func(ctx context.Context, h probe.Hop, source string) (time.Duration, error) {
-		mu.Lock()
-		runs++
-		mu.Unlock()
 		return 0, nil
 	}
 	r.Set(&agentv1.RouteHealth{HopIntervalSeconds: 1, Hops: []*agentv1.HopCheck{{CheckId: "h", Kind: "tcp"}}})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { r.Run(ctx); close(done) }()
+	// Wait for three counted results, not three started checks: a round
+	// still running when Run stops drops its results, so stopping right
+	// after the third check starts can leave two.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		mu.Lock()
-		n := runs
-		mu.Unlock()
-		if n >= 3 {
+		latest := r.Latest()
+		if len(latest) == 1 && latest[0].ConsecutiveSuccesses >= 3 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("only %d checks ran in 5 seconds", n)
+			t.Fatalf("latest after 5 seconds of offline rounds: %v", latest)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	cancel()
 	<-done
 	// Nothing was sent, but the counts are kept for the next connection.
-	if len(rec.reports) != 0 {
+	if rec.last() != nil {
 		t.Fatal("reports while not connected")
-	}
-	latest := r.Latest()
-	if len(latest) != 1 || latest[0].ConsecutiveSuccesses < 3 {
-		t.Fatalf("latest after offline rounds: %v", latest)
 	}
 	rec.fail = false
 	r.Set(&agentv1.RouteHealth{HopIntervalSeconds: 1, Hops: []*agentv1.HopCheck{{CheckId: "h", Kind: "tcp"}}})
