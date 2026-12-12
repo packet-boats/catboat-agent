@@ -19,9 +19,12 @@ env:
   CHANTEY_VERSION: 1.14.4-chantey.1
   CHANTEY_SHA256: c533f6ec8e09e2f6e93a45a0d89829fcb81abacd224724cc5a5a73a4ffab2804
 
+# runs-on: with the repository variable PB_RUNNER set to a self-hosted runner
+# label (pb-aws, the temporary AWS runners), every job runs there; unset,
+# jobs run on GitHub's hosted runner.
 jobs:
   distros:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -46,7 +49,7 @@ jobs:
         run: tail -n 80 "$RUNNER_TEMP"/distros/*.log
 
   alpine:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

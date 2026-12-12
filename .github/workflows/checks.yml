@@ -23,9 +23,12 @@ on:
 permissions:
   contents: read
 
+# runs-on: with the repository variable PB_RUNNER set to a self-hosted runner
+# label (pb-aws, the temporary AWS runners), every job runs there; unset,
+# jobs run on GitHub's hosted runner.
 jobs:
   workflows:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -45,7 +48,7 @@ jobs:
         run: '"$RUNNER_TEMP/cichecks" workflows'
 
   licenses:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -61,7 +64,7 @@ jobs:
 
   dco:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

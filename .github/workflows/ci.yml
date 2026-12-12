@@ -18,9 +18,12 @@ env:
   CHANTEY_VERSION: 1.14.9-chantey.1
   CHANTEY_SHA256: 23b2ff3c0599d4239d977d0ef40997eaa2e786eda938611097f3bb9019b68d8f
 
+# runs-on: with the repository variable PB_RUNNER set to a self-hosted runner
+# label (pb-aws, the temporary AWS runners), every job runs there; unset,
+# jobs run on GitHub's hosted runner.
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -45,7 +48,7 @@ jobs:
     # Built for arm64 and unit-tested under QEMU's user emulation. The
     # driver tests with a real engine need an arm64 machine: under QEMU the
     # engine's command line is QEMU's, so the Agent would not adopt it.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PB_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
