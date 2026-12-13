@@ -11,6 +11,10 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 - Certificate and key files that the control plane no longer names for the Host are removed when it asks. A file that a configuration the Agent may still run names, or one made or installed in the last 10 minutes, is kept, and only directories named by a certificate ID are touched. Each removal is in the local audit as `certificate.remove`.
 - `agent.proto` gains, as the freeze allows, a new oneof branch and fields only: the `RemoveCertificates` controller message (answered with `ServedCertificates`), the `http` Node probe kind, and the `http_connect` hop check with `HopCheck.connect_target`.
 
+### Changed
+
+- Built with grpc 1.86.0, golang.org/x/net 0.65.0 and golang.org/x/crypto 0.61.0, which fix the HTTP/2 and IDNA advisories of the versions before, and with quic-go 0.59.1.
+
 ## 1.0.0-alpha.1
 
 The first pre-release, for internal testing only. The Agent protocol (`agent.proto`) is frozen from this release.

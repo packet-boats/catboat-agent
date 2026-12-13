@@ -6,7 +6,7 @@ name. The license check in CI writes this file (cichecks licenses
 -notices, in .github/tools) and fails when it is not current.
 
 ========================================================================
-github.com/quic-go/quic-go v0.59.0
+github.com/quic-go/quic-go v0.59.1
 License: MIT
 ========================================================================
 
@@ -35,7 +35,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-golang.org/x/crypto v0.41.0
+golang.org/x/crypto v0.61.0
 License: BSD-3-Clause
 ========================================================================
 
@@ -70,7 +70,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-golang.org/x/net v0.43.0
+golang.org/x/net v0.65.0
 License: BSD-3-Clause
 ========================================================================
 
@@ -79,7 +79,7 @@ License: BSD-3-Clause
 The same text as golang.org/x/crypto LICENSE above.
 
 ========================================================================
-golang.org/x/sys v0.35.0
+golang.org/x/sys v0.51.0
 License: BSD-3-Clause
 ========================================================================
 
@@ -88,7 +88,7 @@ License: BSD-3-Clause
 The same text as golang.org/x/crypto LICENSE above.
 
 ========================================================================
-golang.org/x/text v0.28.0
+golang.org/x/text v0.45.0
 License: BSD-3-Clause
 ========================================================================
 
@@ -97,7 +97,7 @@ License: BSD-3-Clause
 The same text as golang.org/x/crypto LICENSE above.
 
 ========================================================================
-google.golang.org/genproto/googleapis/rpc v0.0.0-20250115164207-1a7da9e5054f
+google.golang.org/genproto/googleapis/rpc v0.0.0-20260921155816-b14227669459
 License: Apache-2.0
 ========================================================================
 
@@ -307,7 +307,7 @@ License: Apache-2.0
    limitations under the License.
 
 ========================================================================
-google.golang.org/grpc v1.71.1
+google.golang.org/grpc v1.86.0
 License: Apache-2.0
 ========================================================================
 
@@ -332,7 +332,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-google.golang.org/protobuf v1.36.6
+google.golang.org/protobuf v1.36.12
 License: BSD-3-Clause
 ========================================================================
 
