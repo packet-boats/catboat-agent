@@ -62,10 +62,10 @@ func (d *Driver) CertificateRequest(id, keyType string, dnsNames []string, rotat
 	if err != nil {
 		return nil, spki, fmt.Errorf("engine user %s: %w", d.User, err)
 	}
-	if err := d.shareDir(filepath.Dir(dir), gid); err != nil {
+	if err := d.shareDir(filepath.Dir(dir), gid, certificatesDirMode); err != nil {
 		return nil, spki, err
 	}
-	if err := d.shareDir(dir, gid); err != nil {
+	if err := d.shareDir(dir, gid, certificateDirMode); err != nil {
 		return nil, spki, err
 	}
 	var key crypto.Signer
@@ -107,8 +107,9 @@ func (d *Driver) CertificateRequest(id, keyType string, dnsNames []string, rotat
 // is its key in the shared mode; without it the key is the one
 // CertificateRequest made, or the one in use for a renewal that kept it.
 // The engine reloads the files without a restart, so connections stay up:
-// it reads each file when it changes and keeps the pair it has while the
-// two do not match.
+// it watches the certificate's directory, reads each file when it changes
+// and keeps the pair it has while the two do not match. CheckServed tells
+// whether it did.
 func (d *Driver) InstallCertificate(id string, chainPEM, keyPEM []byte) (*ServedCertificate, error) {
 	if !validID(id) {
 		return nil, fmt.Errorf("certificate ID %q is not a UUID", id)
@@ -125,10 +126,10 @@ func (d *Driver) InstallCertificate(id string, chainPEM, keyPEM []byte) (*Served
 	if err != nil {
 		return nil, fmt.Errorf("engine user %s: %w", d.User, err)
 	}
-	if err := d.shareDir(filepath.Dir(dir), gid); err != nil {
+	if err := d.shareDir(filepath.Dir(dir), gid, certificatesDirMode); err != nil {
 		return nil, err
 	}
-	if err := d.shareDir(dir, gid); err != nil {
+	if err := d.shareDir(dir, gid, certificateDirMode); err != nil {
 		return nil, err
 	}
 	var keyFile []byte // a key to write

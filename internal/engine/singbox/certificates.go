@@ -96,10 +96,10 @@ func (d *Driver) SelfSignedCertificate(id, keyType string, dnsNames []string, ro
 	if err != nil {
 		return nil, fmt.Errorf("engine user %s: %w", d.User, err)
 	}
-	if err := d.shareDir(filepath.Dir(dir), gid); err != nil {
+	if err := d.shareDir(filepath.Dir(dir), gid, certificatesDirMode); err != nil {
 		return nil, err
 	}
-	if err := d.shareDir(dir, gid); err != nil {
+	if err := d.shareDir(dir, gid, certificateDirMode); err != nil {
 		return nil, err
 	}
 	// The key first: a certificate without its key is never left behind.
@@ -194,15 +194,52 @@ func (d *Driver) engineGID() (int, error) {
 	return lookupGID(d.User)
 }
 
-// shareDir makes dir if needed and lets the engine's group enter it.
-func (d *Driver) shareDir(dir string, gid int) error {
-	if err := os.MkdirAll(dir, 0o710); err != nil {
+// The engine's group may enter the certificates directory, and read each
+// certificate's directory as well: the engine watches that directory for
+// new files and reloads a renewed chain without a restart, and the kernel
+// lets a process watch only a directory it can read.
+const (
+	certificatesDirMode os.FileMode = 0o710
+	certificateDirMode  os.FileMode = 0o750
+)
+
+// shareDir makes dir if needed, gives it the engine's group and sets its
+// mode.
+func (d *Driver) shareDir(dir string, gid int, mode os.FileMode) error {
+	if err := os.MkdirAll(dir, mode); err != nil {
 		return err
 	}
 	if err := os.Chown(dir, -1, gid); err != nil {
 		return err
 	}
-	return os.Chmod(dir, 0o710)
+	return os.Chmod(dir, mode)
+}
+
+// shareCertificateDirs gives every certificate directory under the state
+// directory the engine's group and certificateDirMode, so that one made by
+// an earlier Agent, as 0710, can be watched too. The engine sets its watches
+// when it starts, so a running engine sees the change at its next start.
+func (d *Driver) shareCertificateDirs(gid int) error {
+	root := filepath.Join(d.StateDir, "certificates")
+	ents, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := d.shareDir(root, gid, certificatesDirMode); err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if !e.IsDir() || !validID(e.Name()) {
+			continue
+		}
+		if err := d.shareDir(filepath.Join(root, e.Name()), gid, certificateDirMode); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeShared writes p atomically, readable by the Agent and the engine's

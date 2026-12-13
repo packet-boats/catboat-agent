@@ -15,6 +15,12 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 
 - Built with grpc 1.86.0, golang.org/x/net 0.65.0 and golang.org/x/crypto 0.61.0, which fix the HTTP/2 and IDNA advisories of the versions before, and with quic-go 0.59.1.
 
+### Fixed
+
+- A renewed CA certificate is now served without a restart. Each certificate's directory is now 0750 with the engine's group, so the engine, running as its own user, can watch it and reload a new chain in place; at 0710 it couldn't, and went on presenting the old certificate until it ended. Directories made by an earlier Agent are corrected when the Agent or the engine starts; an engine started before then reloads from its next start.
+- After installing a certificate, the Agent checks within 10 seconds, by a TLS handshake from the Host (a QUIC one for Hysteria2), that every entry using it presents the new serial, and checks again for every certificate when it connects. An entry that presents another is named on the certificate's item of `ServedCertificates`, which the control plane records and alerts on (`certificate.serial_mismatch`). The Agent doesn't restart the engine for it; the alert says to restart the engine or redeploy the Host.
+- Hosts upgraded from 1.0.0-alpha.1: restart the engine once (or redeploy) so it can see renewed certificates. Upgrading the Host without `--agent-only` does this, as it moves the engine to 1.14.9-chantey.2.
+
 ## 1.0.0-alpha.1
 
 The first pre-release, for internal testing only. The Agent protocol (`agent.proto`) is frozen from this release.

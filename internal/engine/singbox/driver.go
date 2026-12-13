@@ -397,6 +397,16 @@ func (d *Driver) Resume(ctx context.Context) error {
 	if err != nil {
 		users = usersOf(rel)
 	}
+	if d.User != "" {
+		// Certificate directories an earlier Agent made can't be watched;
+		// a restart below sets them anyway, an adopted engine sees them at
+		// its next start.
+		if gid, err := lookupGID(d.User); err == nil {
+			if err := d.shareCertificateDirs(gid); err != nil {
+				d.Log.Warn("could not let the engine watch the certificate directories", "err", err)
+			}
+		}
+	}
 	if pid := d.survivor(rel); pid > 0 {
 		if err := d.adopt(ctx, rel, pid, users); err == nil {
 			return nil
@@ -1120,7 +1130,8 @@ func parseSystemdVersion(s string) int {
 
 // letEngineRead gives d.User's group a way through the state directory to
 // the running configuration and to bin: search only on the directories,
-// read on config.json. Everything else in the state directory stays the
+// read on config.json, and the certificates' directories and files
+// (shareCertificateDirs). Everything else in the state directory stays the
 // Agent's alone.
 func (d *Driver) letEngineRead(bin string) error {
 	if d.User == "" {
@@ -1154,7 +1165,7 @@ func (d *Driver) letEngineRead(bin string) error {
 			return err
 		}
 	}
-	return nil
+	return d.shareCertificateDirs(gid)
 }
 
 func lookupGID(name string) (int, error) {

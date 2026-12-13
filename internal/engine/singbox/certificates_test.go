@@ -47,7 +47,7 @@ func TestSelfSignedCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for p, want := range map[string]os.FileMode{
-		filepath.Dir(dir): 0o710, dir: 0o710,
+		filepath.Dir(dir): 0o710, dir: 0o750,
 		filepath.Join(dir, "key.pem"): 0o640, filepath.Join(dir, "cert.pem"): 0o640,
 	} {
 		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {

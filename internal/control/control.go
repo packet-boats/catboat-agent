@@ -130,6 +130,10 @@ type Agent struct {
 	// uses it.
 	lastUpgradeOp    string
 	lastUpgradeReply *agentv1.AgentEnvelope
+
+	// servedChecks holds the certificate IDs whose served chain is being
+	// checked after an install (confirmServed).
+	servedChecks sync.Map
 }
 
 var errRenewed = errors.New("certificate renewed")
@@ -843,6 +847,7 @@ func (a *Agent) installCertificate(m *agentv1.InstallCertificate) *agentv1.Agent
 		a.Log.Error("could not install a certificate", "certificate", m.CertificateId, "err", err)
 	} else {
 		a.Log.Info("certificate installed", "certificate", m.CertificateId, "serial", got.Serial, "not_after", got.NotAfter.UTC())
+		go a.confirmServed(m.CertificateId, got.Serial)
 	}
 	env := a.servedCertificates()
 	if err != nil {
@@ -897,11 +902,104 @@ func (a *Agent) servedCertificates() *agentv1.AgentEnvelope {
 
 // reportCertificates tells a control plane the Agent just connected to
 // which certificates it has, so that one renewed while the Host was
-// offline is sent now.
+// offline is sent now. A certificate the engine serves another chain of
+// than its files hold says so on its item.
 func (a *Agent) reportCertificates() {
-	if err := a.send(a.servedCertificates()); err != nil {
+	env := a.servedCertificates()
+	ctx, cancel := context.WithTimeout(context.Background(), servedWait)
+	defer cancel()
+	for _, it := range env.GetServedCertificates().GetItems() {
+		if _, bad, err := a.driver.CheckServed(ctx, it.CertificateId, it.Serial); err == nil && len(presentedOther(bad)) > 0 {
+			it.ErrorDetail = servedDetail(presentedOther(bad))
+			a.Log.Warn("the engine serves another certificate than the Host holds", "certificate", it.CertificateId, "serial", it.Serial, "detail", it.ErrorDetail)
+		}
+	}
+	if err := a.send(env); err != nil {
 		a.Log.Warn("could not report the certificates", "err", err)
 	}
+}
+
+// servedWait is how long the engine has to serve a certificate just
+// installed. It reloads the files by itself when they change, in about a
+// second.
+const servedWait = 10 * time.Second
+
+// confirmServed checks, after an install, that every engine listener of
+// the certificate presents the new chain. A listener that still presents
+// another after servedWait is logged and named on the certificate's item of
+// a ServedCertificates sent unasked, which the control plane records and
+// alerts on. A listener that can't be asked (the engine is restarting, say)
+// is only logged.
+func (a *Agent) confirmServed(id, serial string) {
+	if _, busy := a.servedChecks.LoadOrStore(id, serial); busy {
+		return
+	}
+	defer a.servedChecks.Delete(id)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*servedWait)
+	defer cancel()
+	deadline := time.Now().Add(servedWait)
+	for {
+		n, bad, err := a.driver.CheckServed(ctx, id, serial)
+		if err != nil {
+			a.Log.Warn("could not check which certificate the engine serves", "certificate", id, "err", err)
+			return
+		}
+		if len(bad) == 0 {
+			if n > 0 {
+				a.Log.Info("the engine serves the new certificate", "certificate", id, "serial", serial, "listeners", n)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			for _, b := range bad {
+				if b.Err != nil {
+					a.Log.Warn("could not ask an engine listener for its certificate", "certificate", id, "listener", b.String())
+				}
+			}
+			other := presentedOther(bad)
+			if len(other) == 0 {
+				return
+			}
+			detail := servedDetail(other)
+			a.Log.Warn("the engine still serves another certificate after the install", "certificate", id, "serial", serial, "detail", detail)
+			env := a.servedCertificates()
+			for _, it := range env.GetServedCertificates().GetItems() {
+				if it.CertificateId == id {
+					it.ErrorDetail = detail
+				}
+			}
+			if err := a.send(env); err != nil {
+				a.Log.Warn("could not report the certificates", "err", err)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// presentedOther keeps the listeners that presented another certificate.
+func presentedOther(bad []singbox.ServedMismatch) []singbox.ServedMismatch {
+	var out []singbox.ServedMismatch
+	for _, b := range bad {
+		if b.Err == nil {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// servedDetail says which listeners present which serial.
+func servedDetail(bad []singbox.ServedMismatch) string {
+	parts := make([]string, len(bad))
+	for i, b := range bad {
+		parts[i] = b.String()
+	}
+	return "the engine serves another certificate: " + strings.Join(parts, "; ") +
+		". Restart the engine or redeploy the Host so it serves the renewed one (an engine started by a 1.0.0-alpha.1 Agent doesn't reload certificates)"
 }
 
 // sameSerial compares two hex serial numbers, whatever their case and
