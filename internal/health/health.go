@@ -49,7 +49,9 @@ type Runner struct {
 	Log      *slog.Logger
 	// Report sends results to the control plane. An error means they were
 	// not sent: the latest result of every check is sent again with the
-	// next set from the control plane, which it sends on every connect.
+	// next set from the control plane, which it sends on every connect,
+	// and the probe bytes of every result not sent go with the check's
+	// next result that is.
 	Report func(*agentv1.RouteHealthReport) error
 	// Now is time.Now; tests replace it.
 	Now func() time.Time
@@ -59,10 +61,15 @@ type Runner struct {
 	path func(ctx context.Context, p *agentv1.PathProbe) pathResult
 	udp  func(ctx context.Context, p *agentv1.PathProbe) pathResult
 
-	mu      sync.Mutex
-	cfg     *agentv1.RouteHealth
-	latest  map[string]*agentv1.RouteCheckResult // by check ID and kind
-	changed chan struct{}                        // closed and replaced when cfg changes
+	mu     sync.Mutex
+	cfg    *agentv1.RouteHealth
+	latest map[string]*agentv1.RouteCheckResult // by check ID and kind
+	// unsent holds, by check ID and kind, the probe bytes of results not
+	// sent yet: a send carries them and clears them, and a failed send
+	// puts them back. They are kept in memory only, so an Agent that
+	// restarts before it reconnects loses them.
+	unsent  map[string]uint64
+	changed chan struct{} // closed and replaced when cfg changes
 }
 
 type pathResult struct {
@@ -84,6 +91,7 @@ func (r *Runner) now() time.Time {
 func (r *Runner) init() {
 	if r.latest == nil {
 		r.latest = map[string]*agentv1.RouteCheckResult{}
+		r.unsent = map[string]uint64{}
 		r.changed = make(chan struct{})
 	}
 	if r.hop == nil {
@@ -145,11 +153,10 @@ func (r *Runner) Set(cfg *agentv1.RouteHealth) error {
 	for k, res := range r.latest {
 		if !keep[k] {
 			delete(r.latest, k)
+			delete(r.unsent, k)
 			continue
 		}
-		c := proto.Clone(res).(*agentv1.RouteCheckResult)
-		c.ProbeBytes = 0 // already reported with its round
-		report = append(report, c)
+		report = append(report, proto.Clone(res).(*agentv1.RouteCheckResult))
 	}
 	close(r.changed)
 	r.changed = make(chan struct{})
@@ -306,7 +313,8 @@ func (r *Runner) Round(ctx context.Context, kind string) {
 			continue // the check was dropped while it ran
 		}
 		r.count(res)
-		report = append(report, res)
+		r.unsent[key(res.CheckId, res.Kind)] += res.ProbeBytes
+		report = append(report, proto.Clone(res).(*agentv1.RouteCheckResult))
 	}
 	r.mu.Unlock()
 	r.send(report)
@@ -351,13 +359,33 @@ func (r *Runner) count(res *agentv1.RouteCheckResult) {
 	r.latest[k] = res
 }
 
+// send sends results, each with the probe bytes its check has not sent
+// yet, its own round's included. The bytes leave unsent when the send
+// starts, so that a send running at the same time does not carry them too,
+// and go back if it fails.
 func (r *Runner) send(results []*agentv1.RouteCheckResult) {
 	if len(results) == 0 || r.Report == nil {
 		return
 	}
-	if err := r.Report(&agentv1.RouteHealthReport{Results: results}); err != nil {
-		r.Log.Debug("route check results not sent; the latest go with the next set of checks", "err", err)
+	r.mu.Lock()
+	for _, res := range results {
+		k := key(res.CheckId, res.Kind)
+		res.ProbeBytes = r.unsent[k]
+		delete(r.unsent, k)
 	}
+	r.mu.Unlock()
+	err := r.Report(&agentv1.RouteHealthReport{Results: results})
+	if err == nil {
+		return
+	}
+	r.mu.Lock()
+	for _, res := range results {
+		if res.ProbeBytes > 0 && r.stillChecked(res) {
+			r.unsent[key(res.CheckId, res.Kind)] += res.ProbeBytes
+		}
+	}
+	r.mu.Unlock()
+	r.Log.Debug("route check results not sent; the latest go with the next set of checks", "err", err)
 }
 
 func (r *Runner) runHop(ctx context.Context, h *agentv1.HopCheck) *agentv1.RouteCheckResult {

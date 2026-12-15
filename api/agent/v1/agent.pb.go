@@ -4753,7 +4753,7 @@ type RouteCheckResult struct {
 	ConsecutiveFailures   uint32                 `protobuf:"varint,10,opt,name=consecutive_failures,json=consecutiveFailures,proto3" json:"consecutive_failures,omitempty"`       // RESULT_INCONCLUSIVE counts as neither
 	ConsecutiveSuccesses  uint32                 `protobuf:"varint,11,opt,name=consecutive_successes,json=consecutiveSuccesses,proto3" json:"consecutive_successes,omitempty"`
 	CheckedAt             *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=checked_at,json=checkedAt,proto3" json:"checked_at,omitempty"`
-	ProbeBytes            uint64                 `protobuf:"varint,13,opt,name=probe_bytes,json=probeBytes,proto3" json:"probe_bytes,omitempty"` // paths: bytes sent and received through the probe inbound by this check
+	ProbeBytes            uint64                 `protobuf:"varint,13,opt,name=probe_bytes,json=probeBytes,proto3" json:"probe_bytes,omitempty"` // paths: bytes sent and received through the probe inbound by this check since its last result that was sent
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }

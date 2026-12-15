@@ -714,7 +714,7 @@ message RouteCheckResult {
   uint32 consecutive_failures = 10;          // RESULT_INCONCLUSIVE counts as neither
   uint32 consecutive_successes = 11;
   google.protobuf.Timestamp checked_at = 12;
-  uint64 probe_bytes = 13;                   // paths: bytes sent and received through the probe inbound by this check
+  uint64 probe_bytes = 13;                   // paths: bytes sent and received through the probe inbound by this check since its last result that was sent
 }
 
 message EngineSwitch {}

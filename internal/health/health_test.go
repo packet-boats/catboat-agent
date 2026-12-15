@@ -220,3 +220,125 @@ func TestHTTPConnectHop(t *testing.T) {
 		t.Fatalf("result: %v", res)
 	}
 }
+
+// sentBytes adds up the probe bytes of every report sent so far.
+func (r *recorder) sentBytes() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var n uint64
+	for _, rep := range r.reports {
+		for _, res := range rep.Results {
+			n += res.ProbeBytes
+		}
+	}
+	return n
+}
+
+func (r *recorder) setFail(fail bool) {
+	r.mu.Lock()
+	r.fail = fail
+	r.mu.Unlock()
+}
+
+// TestUnsentProbeBytes checks that the probe bytes of rounds whose results
+// were not sent go with the next report that is, once.
+func TestUnsentProbeBytes(t *testing.T) {
+	rec := &recorder{}
+	r := newRunner(t, rec)
+	r.path = func(ctx context.Context, p *agentv1.PathProbe) pathResult {
+		return pathResult{result: agentv1.Result_RESULT_OK, bytes: 100}
+	}
+	cfg := &agentv1.RouteHealth{Paths: []*agentv1.PathProbe{{CheckId: "p1", RouteInstanceId: "r1"}}}
+	if err := r.Set(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	bytes := func() uint64 { return byID(rec.last())["path/p1"].ProbeBytes }
+
+	// Three rounds while not connected, then one that is sent: it carries
+	// all four rounds' bytes, and the next carries only its own.
+	rec.setFail(true)
+	for range 3 {
+		r.Round(ctx, "path")
+	}
+	rec.setFail(false)
+	r.Round(ctx, "path")
+	if b := bytes(); b != 400 {
+		t.Fatalf("first report after three unsent rounds: %d bytes, want 400", b)
+	}
+	r.Round(ctx, "path")
+	if b := bytes(); b != 100 {
+		t.Fatalf("next report: %d bytes, want 100", b)
+	}
+
+	// Sent, not sent, sent.
+	rec.setFail(true)
+	r.Round(ctx, "path")
+	rec.setFail(false)
+	r.Round(ctx, "path")
+	if b := bytes(); b != 200 {
+		t.Fatalf("report after one unsent round: %d bytes, want 200", b)
+	}
+	if b := rec.sentBytes(); b != 700 {
+		t.Fatalf("%d bytes sent in all after seven rounds, want 700", b)
+	}
+
+	// Bytes not sent go with the latest result that the control plane's
+	// next set of checks asks for, on reconnect.
+	rec.setFail(true)
+	r.Round(ctx, "path")
+	r.Round(ctx, "path")
+	rec.setFail(false)
+	if err := r.Set(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if b := bytes(); b != 200 {
+		t.Fatalf("report on reconnect: %d bytes, want 200", b)
+	}
+	r.Round(ctx, "path")
+	if b := bytes(); b != 100 {
+		t.Fatalf("round after reconnect: %d bytes, want 100", b)
+	}
+	if b := rec.sentBytes(); b != 1000 {
+		t.Fatalf("%d bytes sent in all after ten rounds, want 1000", b)
+	}
+
+	// A check that is dropped takes its unsent bytes with it.
+	rec.setFail(true)
+	r.Round(ctx, "path")
+	rec.setFail(false)
+	r.Set(&agentv1.RouteHealth{})
+	r.Set(cfg)
+	r.Round(ctx, "path")
+	if b := bytes(); b != 100 {
+		t.Fatalf("round after the check was dropped and set again: %d bytes, want 100", b)
+	}
+}
+
+// TestUnsentProbeBytesRestart shows what the Runner's comment says: unsent
+// probe bytes are kept in memory only, so an Agent that restarts loses
+// them, and its first report carries only its own round's.
+func TestUnsentProbeBytesRestart(t *testing.T) {
+	rec := &recorder{fail: true}
+	r := newRunner(t, rec)
+	check := func(ctx context.Context, p *agentv1.PathProbe) pathResult {
+		return pathResult{result: agentv1.Result_RESULT_OK, bytes: 100}
+	}
+	r.path = check
+	cfg := &agentv1.RouteHealth{Paths: []*agentv1.PathProbe{{CheckId: "p1", RouteInstanceId: "r1"}}}
+	r.Set(cfg)
+	ctx := context.Background()
+	r.Round(ctx, "path")
+	r.Round(ctx, "path")
+
+	again := &Runner{StateDir: r.StateDir, Log: r.Log, Report: rec.report}
+	if err := again.Load(); err != nil {
+		t.Fatal(err)
+	}
+	again.path = check
+	rec.setFail(false)
+	again.Round(ctx, "path")
+	if b := byID(rec.last())["path/p1"].ProbeBytes; b != 100 {
+		t.Fatalf("first report after a restart: %d bytes, want 100", b)
+	}
+}
