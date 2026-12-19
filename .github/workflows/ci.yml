@@ -26,8 +26,8 @@ permissions:
   contents: read
 
 env:
-  CHANTEY_VERSION: 1.14.9-chantey.2
-  CHANTEY_SHA256: 657305e98adeb3ed062ae49b18488514c23c9b1e2d0d5522d8351b0b5a7315d8
+  CHANTEY_VERSION: 1.14.10-chantey.1
+  CHANTEY_SHA256: 355560c2ca0c8c1271ed8d525adc3534740b28d42e93e923804bb02855fcb9fb
 
 # runs-on: with the repository variable PB_RUNNER set to a self-hosted runner
 # label (pb-aws, the temporary AWS runners), every job runs there; unset,
