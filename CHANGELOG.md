@@ -6,6 +6,10 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 
 CI now tests the Agent with Chantey 1.14.10-chantey.1, the engine Catboat 1.0.0-rc.1 ships, in the unit tests and on every supported distribution.
 
+### Fixed
+
+- When the engine serves another certificate than the Host holds, the error says to restart the engine or redeploy the Host so it serves the one the Host holds. It no longer mentions 1.0.0-alpha.1 Agents.
+
 ## 1.0.0-beta.1
 
 ### Added

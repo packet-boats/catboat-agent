@@ -999,7 +999,7 @@ func servedDetail(bad []singbox.ServedMismatch) string {
 		parts[i] = b.String()
 	}
 	return "the engine serves another certificate: " + strings.Join(parts, "; ") +
-		". Restart the engine or redeploy the Host so it serves the renewed one (an engine started by a 1.0.0-alpha.1 Agent doesn't reload certificates)"
+		". Restart the engine or redeploy the Host so it serves the one the Host holds"
 }
 
 // sameSerial compares two hex serial numbers, whatever their case and
