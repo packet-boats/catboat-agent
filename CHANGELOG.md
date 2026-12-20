@@ -2,6 +2,10 @@
 
 What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) are for Packet Boats' own testing and are not published.
 
+## 1.0.0-rc.1
+
+CI now tests the Agent with Chantey 1.14.10-chantey.1, the engine Catboat 1.0.0-rc.1 ships, in the unit tests and on every supported distribution.
+
 ## 1.0.0-beta.1
 
 ### Added
