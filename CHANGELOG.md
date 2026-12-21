@@ -2,6 +2,12 @@
 
 What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) are for Packet Boats' own testing and are not published.
 
+## 1.0.0
+
+The first public release of `catboat-agent`. It has the same code as 1.0.0-rc.1: nothing has changed since. Catboat 1.0.0 ships it with Chantey 1.14.10-chantey.1, the engine CI tests it with.
+
+The Agent runs on each Host. It enrolls with a one-time token and a pinned CA fingerprint, keeps an outbound mTLS gRPC stream to the control plane, installs the engine, Chantey, from a signed manifest, and applies configurations with an atomic switch and last-known-good rollback. It adds subscriber users to the engine, probes external Nodes and routes from the Host that dials them, times round trips for the latency Route Studio shows, and checks the routes through its Host while they run. It's built for Linux on amd64 and arm64, and runs under systemd, or under OpenRC on Alpine Linux, which is best effort. The Agent protocol (`agent.proto`) has been frozen since 1.0.0-alpha.1: it only gains new messages, fields and oneof branches, and no field is renumbered or removed.
+
 ## 1.0.0-rc.1
 
 CI now tests the Agent with Chantey 1.14.10-chantey.1, the engine Catboat 1.0.0-rc.1 ships, in the unit tests and on every supported distribution.
