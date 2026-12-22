@@ -313,10 +313,11 @@ func stopService(log *slog.Logger) bool {
 		if unit == "" {
 			return false
 		}
-		if err := run("systemctl", "disable", "--now", "--no-block", unit); err != nil {
-			log.Error("could not stop and disable the Agent's unit; do it by hand", "unit", unit, "err", err)
+		if err := stopUnit(unit); err != nil {
+			log.Error("could not stop and disable the Agent's unit; run systemctl disable --now "+unit+" as root", "unit", unit, "err", err)
 			return false
 		}
+		log.Info("disabled the Agent's unit and asked systemd to stop it", "unit", unit)
 		return true
 	case facts.InitSystem() == "openrc" && parentIs("supervise-daemon"):
 		svc := cmp.Or(os.Getenv("RC_SVCNAME"), "catboat-agent")
@@ -334,6 +335,41 @@ func stopService(log *slog.Logger) bool {
 		return true
 	}
 	return false
+}
+
+// systemctl is the command stopUnit runs; tests replace it.
+var systemctl = "systemctl"
+
+// stopUnit disables unit and asks systemd to stop it, without waiting for
+// the stop. Stopping the unit sends SIGTERM to every process in it, and so
+// to systemctl itself when it has not exited yet: a systemctl that SIGTERM
+// or SIGKILL ended has queued the stop, which is under way. Its output is
+// then only its report of the disable, and is not an error.
+func stopUnit(unit string) error {
+	if out, err := exec.Command(systemctl, "disable", unit).CombinedOutput(); err != nil {
+		return commandError("systemctl disable", out, err)
+	}
+	out, err := exec.Command(systemctl, "stop", "--no-block", unit).CombinedOutput()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() &&
+			(ws.Signal() == syscall.SIGTERM || ws.Signal() == syscall.SIGKILL) {
+			return nil
+		}
+	}
+	if err != nil {
+		return commandError("systemctl stop", out, err)
+	}
+	return nil
+}
+
+// commandError is a failed command's error with its exit status and, when
+// there is any, its output.
+func commandError(name string, out []byte, err error) error {
+	if o := strings.TrimSpace(string(out)); o != "" {
+		return fmt.Errorf("%s: %w: %s", name, err, o)
+	}
+	return fmt.Errorf("%s: %w", name, err)
 }
 
 // ownUnit is the systemd service that runs this process, from its cgroup:

@@ -2,6 +2,12 @@
 
 What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) are for Packet Boats' own testing and are not published.
 
+## 1.0.1
+
+### Fixed
+
+- When a Host is removed from Catboat, the Agent no longer logs the error "could not stop and disable the Agent's unit; do it by hand" while systemd stops and disables the unit as asked. Stopping the unit also ended the `systemctl` command the Agent had run, and the Agent took that for a failure. It now disables the unit, then asks systemd to stop it, and logs that at INFO. A real failure is still an error, with systemctl's exit status and the command to run by hand.
+
 ## 1.0.0
 
 The first public release of `catboat-agent`. It has the same code as 1.0.0-rc.1: nothing has changed since. Catboat 1.0.0 ships it with Chantey 1.14.10-chantey.1, the engine CI tests it with.
