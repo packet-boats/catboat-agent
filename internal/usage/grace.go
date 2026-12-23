@@ -22,7 +22,8 @@ import (
 
 // PreviousName is the engine user that carries a device's previous key: the
 // device's name, "~" and the start of a digest of the key, so the key of a
-// later rotation is a new user. Device names are IDs and never hold "~".
+// later rotation is a new user. On a shared listener "@<route instance>"
+// follows. Device names are IDs and never hold "~" or "@".
 func PreviousName(cred string, p *agentv1.PreviousKey) string {
 	h := sha256.New()
 	h.Write([]byte(p.UserPsk))
@@ -37,13 +38,33 @@ func PreviousName(cred string, p *agentv1.PreviousKey) string {
 		h.Write([]byte{0})
 		h.Write([]byte(p.InboundCredentials[t]))
 	}
+	// Listener credentials only count when there are any, so the names of
+	// the previous keys given before shared listeners stay the same.
+	ls := make([]string, 0, len(p.ListenerUsers))
+	for _, l := range p.ListenerUsers {
+		ls = append(ls, l.ListenerTag+"\x00"+l.RouteInstanceId+"\x00"+l.Credential)
+	}
+	sort.Strings(ls)
+	for _, l := range ls {
+		h.Write([]byte{1})
+		h.Write([]byte(l))
+	}
 	return cred + "~" + hex.EncodeToString(h.Sum(nil)[:6])
 }
 
 // device is the device an engine user belongs to.
 func device(name string) string {
-	d, _, _ := strings.Cut(name, "~")
-	return d
+	if i := strings.IndexAny(name, "~@"); i >= 0 {
+		return name[:i]
+	}
+	return name
+}
+
+// keyUser is an engine user without its route: the device's own user or
+// its previous key's, the same on every route.
+func keyUser(name string) string {
+	n, _ := singbox.SplitUser(name)
+	return n
 }
 
 // grace is a device's previous key at this Host.
@@ -134,7 +155,7 @@ func (s *Service) closeEnded(ctx context.Context) {
 			n := 0
 			for _, in := range v.Release.ManagedInbounds {
 				if in.Ingress {
-					n += s.trk.closeBefore(ctx, v.API, in.InboundTag, e.Credential, e.Before)
+					n += s.trk.closeBefore(ctx, v.API, in.Tags(), e.Credential, e.Before)
 				}
 			}
 			if n > 0 {

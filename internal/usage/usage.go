@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -226,12 +227,14 @@ func (s *Service) OnBudgetStatus(fn func(*agentv1.BudgetStatus)) {
 
 func genKey(tag, cred string) string { return tag + "/" + cred }
 
-func ingressKey(in singbox.ManagedInbound, cred string) string {
-	r := in.RouteInstanceID
+// ingressKey is the meter of an engine user: per route and key, the same
+// whether the route has a listener of its own or shares one.
+func ingressKey(in singbox.ManagedInbound, user string) string {
+	r := in.Route(user)
 	if r == "" {
 		r = in.InboundTag
 	}
-	return "si/" + r + "/" + cred
+	return "si/" + r + "/" + keyUser(user)
 }
 
 func (s *Service) factor(route string) int64 {
@@ -407,7 +410,8 @@ func (s *Service) recordIngress(in singbox.ManagedInbound, u singbox.SSMUser, st
 	if dUp == 0 && dDown == 0 && src.Seq > 0 {
 		return
 	}
-	f := s.factor(in.RouteInstanceID)
+	route := in.Route(u.Username)
+	f := s.factor(route)
 	cu := (dUp*f + src.RemUp) / 1000
 	src.RemUp = (dUp*f + src.RemUp) % 1000
 	cd := (dDown*f + src.RemDown) / 1000
@@ -417,7 +421,7 @@ func (s *Service) recordIngress(in singbox.ManagedInbound, u singbox.SSMUser, st
 	src.CDown += cd
 	src.Seq++
 	s.st.Queue = append(s.st.Queue, snapshot{
-		MeterID: key, Class: "subscriber_ingress", Credential: device(u.Username), Route: in.RouteInstanceID,
+		MeterID: key, Class: "subscriber_ingress", Credential: device(u.Username), Route: route,
 		Kind: "ssm-api", Instance: src.Instance, StartedAt: started, Seq: src.Seq, At: at,
 		Up: src.Up, Down: src.Down, CUp: src.CUp, CDown: src.CDown, PolicyRev: s.st.Policy.PolicyRev,
 		Revision: rev, Boundary: boundary,
@@ -482,10 +486,11 @@ func (s *Service) Effective(in singbox.ManagedInbound, users map[string]string) 
 		if _, b := s.blocked[d]; b {
 			continue
 		}
-		if d != name {
+		if k := keyUser(name); d != k {
 			// A previous key works while its grace lasts and the
-			// device has its new key here.
-			if _, ok := users[d]; !ok || !s.previousLive(name, now) {
+			// device has its new key here, on the same route.
+			own := d + strings.TrimPrefix(name, k)
+			if _, ok := users[own]; !ok || !s.previousLive(k, now) {
 				continue
 			}
 		}
@@ -529,7 +534,7 @@ func (s *Service) AfterRemove(ctx context.Context, v singbox.View, in singbox.Ma
 	if keep {
 		return
 	}
-	n := s.trk.closeUser(ctx, v.API, in.InboundTag, name)
+	n := s.trk.closeUser(ctx, v.API, in.Tags(), name)
 	if n > 0 {
 		s.Log.Info("closed connections of a removed user", "user", name, "inbound", in.InboundTag, "connections", n)
 	}

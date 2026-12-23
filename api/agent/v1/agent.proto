@@ -214,8 +214,12 @@ message DeploymentEvent {
   DeploymentPhase phase = 2;
   Result result = 3;
   string config_digest = 4;
-  string error_code = 5;                     // e.g. engine_check_failed, engine_start_failed, path_check_failed
-  string error_detail = 6;                   // no secrets
+  string error_code = 5;                     // e.g. engine_check_failed, engine_start_failed, path_check_failed, port_in_use, takeover_mismatch
+  // error_detail is for people and has no secrets. For port_in_use it
+  // names each port held by a process other than the engine, one per
+  // line: "<address>:<port>/<tcp|udp> <process> pid <pid>", with
+  // " unit <unit>" when a system service holds it.
+  string error_detail = 6;
   bool rolled_back_to_lkg = 7;               // the Agent restored last-known-good on its own
   uint64 running_revision = 8;               // what is running after this phase
   repeated ProbeResult probes = 9;
@@ -296,6 +300,18 @@ message PrepareDeployment {
   repeated ManagedInbound managed_inbounds = 6;
   repeated PathCheck path_checks = 7;        // run by VerifyDeployment
   repeated FallbackGuard fallback_guards = 8;
+  // take_over_unit is a systemd service the operator let this release take
+  // over, such as the proxy server the Host ran before Catboat, which holds
+  // ports the release listens on. Prepare refuses with takeover_mismatch
+  // unless it is a system service holding one of them, and other processes
+  // holding them still fail with port_in_use. Activate stops and disables
+  // it before starting the engine. Unless the release passes VerifyDeployment
+  // or is committed within 60 seconds, by the Agent's own clock, the Agent
+  // restores last-known-good on its own and starts the unit again (enabling
+  // it if it was enabled), also when verification fails or a Rollback
+  // comes first. Audited as host.unit.takeover. Agents that list
+  // "unit_takeover" handle it.
+  string take_over_unit = 9;
 }
 
 // FallbackGuard limits what a connection that fails REALITY authentication
@@ -319,8 +335,23 @@ message ManagedInbound {
   string ssm_path = 2;                       // e.g. "/ingress-r1"
   uint32 ssm_port = 3;
   repeated ManagedUser users = 4;
-  string route_instance_id = 5;
+  string route_instance_id = 5;              // empty on a shared listener
   bool ingress = 6;                          // subscriber devices: metered as subscriber_ingress
+  // listener_routes makes the inbound a shared listener: several routes
+  // listen on it, and the login picks the route. It maps each route
+  // instance on the listener to the tag the route's rules match, such as
+  // "ingress-r1"; no inbound has that tag. A device's engine user on the
+  // listener is "<credential ID>@<route instance ID>" with its
+  // ListenerUser credential, and the engine routes, reports and closes its
+  // connections under the route's tag. The routes change only with a new
+  // deployment. Agents that list "listener_routing" handle it; the engine
+  // must take route tags over SSM (Chantey 1.14.10-chantey.2 or later).
+  map<string, string> listener_routes = 7;
+  // single_key: a Shadowsocks 2022 listener for clients that know one key,
+  // with no identity header. It holds one user, so a device's previous key
+  // is not accepted next to the new one there. Agents that list
+  // "ss2022_single_key" handle it.
+  bool single_key = 8;
 }
 
 message ManagedUser {
@@ -346,6 +377,18 @@ message ManagedUser {
   // addresses by: addresses in one prefix are one source. 0 means 64. A
   // change applies to the connections already open.
   uint32 ipv6_source_prefix = 7;
+  // listener_users are the device's credentials on shared listeners, one
+  // per route it may use there.
+  repeated ListenerUser listener_users = 8;
+}
+
+// ListenerUser is a device's credential for one route on a shared
+// listener: derived, or imported from the server the device used before.
+// The value is read by the listener's protocol, as inbound_credentials.
+message ListenerUser {
+  string listener_tag = 1;                   // the shared listener's inbound tag
+  string route_instance_id = 2;              // one of the listener's listener_routes
+  string credential = 3;
 }
 
 // PreviousKey is a device's key before a routine rotation. The Agent accepts
@@ -358,6 +401,7 @@ message PreviousKey {
   string user_psk = 1;                       // as ManagedUser.user_psk
   map<string, string> inbound_credentials = 2; // as ManagedUser.inbound_credentials
   google.protobuf.Timestamp until = 3;
+  repeated ListenerUser listener_users = 4;  // as ManagedUser.listener_users; not on single_key listeners
 }
 
 // PathCheck: dial the echo endpoint through a local probe inbound and compare
@@ -432,6 +476,13 @@ message CredentialChange {
   string user_psk = 5;                       // ADD and RESUME
   repeated string inbound_tags = 6;
   map<string, string> inbound_credentials = 7; // ADD and RESUME: inbound tag -> credential, as in ManagedUser
+  // listener_users are the device's routes on shared listeners that the
+  // change is for: ADD and RESUME add them with their credentials, REVOKE
+  // and SUSPEND remove them and need no credential. inbound_tags never
+  // name a shared listener. A REVOKE or SUSPEND with neither inbound_tags
+  // nor listener_users removes the device everywhere, shared listeners
+  // included.
+  repeated ListenerUser listener_users = 8;
 }
 
 message CloseConnections {
@@ -444,6 +495,22 @@ message ProbeConfig {
   repeated RealityTargetProbe reality_targets = 2;
   HostProbe host = 3;                        // sent to Agents that list "host_probes"
   LatencyProbe latency = 4;                  // sent to Agents that list "latency"
+  repeated PortProbe ports = 5;              // sent to Agents that list "port_probes"
+}
+
+// PortProbe asks whether a port the engine would listen on is free on the
+// Host, before a listener is made or a deployment is planned. The Agent
+// tries to bind it and answers with one ProbeResult with target_id port_id
+// and property "port_free": RESULT_OK when it is free or the engine holds
+// it (value "engine"); RESULT_FAILED when another process holds it, with
+// value naming each holder on a line of its own, "<process> pid <pid>",
+// with " unit <unit>" when a system service holds it, or "another process"
+// when it can't tell which.
+message PortProbe {
+  string port_id = 1;                        // echoed as target_id
+  string proto = 2;                          // "tcp" or "udp"
+  string address = 3;                        // the address the engine would listen on; empty is every address
+  uint32 port = 4;
 }
 
 // HostProbe asks the Agent what its own Host reaches when it is a route's

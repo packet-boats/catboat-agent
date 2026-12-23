@@ -6,6 +6,16 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 
 ### Added
 
+- Shared listeners: several routes can share one entry listener, and the login picks the route. The control plane sends a listener's routes (`ManagedInbound.listener_routes`) and each device's credential per route (`ListenerUser`, in `ManagedUser`, `PreviousKey` and `CredentialChange`); the Agent adds a user per device and route, named `<device>@<route>`, with the route's tag, and meters, limits and closes per route as before. Needs Chantey 1.14.10-chantey.2. Capability `listener_routing`.
+- Single-key Shadowsocks 2022 listeners (`ManagedInbound.single_key`), for clients that know one key: one device on one route, with no previous key. Capability `ss2022_single_key`.
+- Take-over of a systemd service holding ports a deployment needs (`PrepareDeployment.take_over_unit`): the Agent stops and disables it before starting the engine, and starts it again unless the deployment is verified or committed within 60 seconds. Audited as `host.unit.takeover`. Capability `unit_takeover`.
+- `port_in_use` names the process, PID and systemd service holding each port, and `catboat-agent diagnose` names the service. A port probe (`ProbeConfig.ports`, capability `port_probes`) tells the control plane before planning whether a port is free and who holds it.
+
+### Changed
+
+- The port check before a switch covers UDP for Shadowsocks and direct inbounds that listen on both, and keeps TCP and UDP apart, so a TCP and a UDP listener can share a port number.
+- CI and the distribution tests run against Chantey 1.14.10-chantey.2; the distribution tests also take over a real systemd service.
+
 - Ubuntu 26.04 LTS is tested: `test/distros/run.sh`, and so the `distros` workflow, boots it with its own systemd (259) and runs the engine driver tests and the install steps there, as on the other tested systems. The Agent needed no change. On a machine that still mounts cgroup v1, `run.sh` now gives the distributions cgroup v2, which systemd 258 and later need to boot.
 
 ## 1.0.1

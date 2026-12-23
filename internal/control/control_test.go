@@ -17,6 +17,7 @@ import (
 	"encoding/pem"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -177,6 +178,33 @@ func TestInboundUsers(t *testing.T) {
 	got = inboundUsers(in)
 	if pn := usage.PreviousName("a", prev); len(got) != 4 || got[pn] != "uuid-old:xtls-rprx-vision" || got["a"] != "uuid-a:xtls-rprx-vision" {
 		t.Fatalf("with a previous key: %v", got)
+	}
+}
+
+// On a shared listener a device is a user per route it may use there,
+// with that route's credential; previous keys follow, except on a
+// single-key listener.
+func TestInboundUsersOnListener(t *testing.T) {
+	lu := func(tag, route, cred string) *agentv1.ListenerUser {
+		return &agentv1.ListenerUser{ListenerTag: tag, RouteInstanceId: route, Credential: cred}
+	}
+	prev := &agentv1.PreviousKey{UserPsk: "b2xk", Until: timestamppb.Now(),
+		ListenerUsers: []*agentv1.ListenerUser{lu("listener-1", "r1", "old-1")}}
+	in := &agentv1.ManagedInbound{InboundTag: "listener-1", Ingress: true,
+		ListenerRoutes: map[string]string{"r1": "ingress-r1", "r2": "ingress-r2"}, Users: []*agentv1.ManagedUser{
+			{Name: "a", UserPsk: "cHNr", InboundCredentials: map[string]string{"listener-1": "not-this"}, Previous: prev,
+				ListenerUsers: []*agentv1.ListenerUser{lu("listener-1", "r1", "uuid-1"), lu("listener-1", "r2", "uuid-2"), lu("listener-9", "r9", "x")}},
+			{Name: "b", UserPsk: "cHNr"},
+		}}
+	pn := usage.PreviousName("a", prev)
+	want := map[string]string{"a@r1": "uuid-1", "a@r2": "uuid-2", pn + "@r1": "old-1"}
+	if got := inboundUsers(in); !maps.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	in.SingleKey = true
+	delete(want, pn+"@r1")
+	if got := inboundUsers(in); !maps.Equal(got, want) {
+		t.Fatalf("single-key: got %v, want %v", got, want)
 	}
 }
 
@@ -476,5 +504,14 @@ func TestHTTPNodeProbe(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), pass) || !strings.Contains(logs.String(), "probed an external Node") {
 		t.Errorf("logs:\n%s", logs.String())
+	}
+}
+
+func TestPortProbeArguments(t *testing.T) {
+	a := &Agent{}
+	for _, p := range []*agentv1.PortProbe{{PortId: "l1", Proto: "sctp", Port: 443}, {PortId: "l1", Proto: "tcp"}} {
+		if r := a.portProbe(p); r.Result != agentv1.Result_RESULT_FAILED || r.TargetId != "l1" || r.Property != "port_free" {
+			t.Fatalf("%v: %+v", p, r)
+		}
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/packet-boats/catboat-agent/internal/portowner"
 	"github.com/packet-boats/catboat-agent/internal/selinux"
 	"github.com/packet-boats/catboat-agent/internal/state"
 )
@@ -36,12 +37,51 @@ type ManagedInbound struct {
 	InboundTag      string            `json:"inbound_tag"`
 	SSMPath         string            `json:"ssm_path"`
 	SSMPort         uint32            `json:"ssm_port"`
-	Users           map[string]string `json:"users"` // credential ID -> its credential on this inbound, the SSM uPSK
+	Users           map[string]string `json:"users"` // engine user -> its credential on this inbound, the SSM uPSK
 	RouteInstanceID string            `json:"route_instance_id,omitempty"`
 	Ingress         bool              `json:"ingress,omitempty"`
+	// Routes makes the inbound a shared listener: route instance -> the
+	// tag its rules match. Its engine users are named
+	// "<credential ID>@<route instance ID>" and carry their route's tag.
+	Routes map[string]string `json:"routes,omitempty"`
+	// SingleKey is a Shadowsocks 2022 listener that holds one user.
+	SingleKey bool `json:"single_key,omitempty"`
 }
 
 func (in ManagedInbound) ssm() SSM { return SSM{Port: in.SSMPort, Path: in.SSMPath} }
+
+// Listener says whether the inbound is a shared listener.
+func (in ManagedInbound) Listener() bool { return len(in.Routes) > 0 }
+
+// ListenerUserName is a device's engine user for one route on a shared
+// listener. Credential and route instance IDs never hold "@".
+func ListenerUserName(name, route string) string { return name + "@" + route }
+
+// SplitUser splits an engine user into the name before its route and the
+// route instance, which only users on shared listeners have.
+func SplitUser(user string) (name, route string) {
+	name, route, _ = strings.Cut(user, "@")
+	return name, route
+}
+
+// Route is the route instance an engine user's connections belong to.
+func (in ManagedInbound) Route(user string) string {
+	if !in.Listener() {
+		return in.RouteInstanceID
+	}
+	_, r := SplitUser(user)
+	return r
+}
+
+// Tags are the inbound tags its connections carry: its own, and on a shared
+// listener each route's once the user has logged in.
+func (in ManagedInbound) Tags() []string {
+	tags := []string{in.InboundTag}
+	for _, t := range in.Routes {
+		tags = append(tags, t)
+	}
+	return tags
+}
 
 // Hooks lets the Agent's metering and local policy take part in every change
 // to the SSM user lists: the adds after every engine start, removals (final
@@ -111,6 +151,9 @@ type Release struct {
 	ManagedInbounds []ManagedInbound `json:"managed_inbounds"`
 	PathChecks      []PathCheck      `json:"path_checks"`
 	FallbackGuards  []FallbackGuard  `json:"fallback_guards,omitempty"`
+	// TakeOverUnit is the systemd service the release may take over, see
+	// takeover.go.
+	TakeOverUnit string `json:"take_over_unit,omitempty"`
 }
 
 // StepError carries a stable error code for the control plane.
@@ -162,6 +205,13 @@ type Driver struct {
 	// gen counts starts, adoptions and stops, so a restart after an exit can
 	// tell that something else has changed the engine since.
 	gen uint64
+
+	// OnTakeover is told how each take-over ended.
+	OnTakeover func(TakeoverResult)
+	// toMu is held while a take-over starts, settles or reverts; toTimer
+	// reverts the pending one when its window runs out.
+	toMu    sync.Mutex
+	toTimer *time.Timer
 }
 
 func (d *Driver) logger() *slog.Logger {
@@ -222,7 +272,7 @@ func (d *Driver) Prepare(ctx context.Context, rel Release, config []byte) error 
 		os.RemoveAll(tmp)
 		return err
 	}
-	if err := d.checkPorts(config); err != nil {
+	if _, err := d.checkPorts(config, rel.TakeOverUnit); err != nil {
 		os.RemoveAll(tmp)
 		return err
 	}
@@ -242,48 +292,91 @@ func (d *Driver) check(ctx context.Context, version, path string) error {
 	return nil
 }
 
-// checkPorts makes sure every port the new config listens on is either free
-// or held by the running engine (which will release it on switch). A port
-// the engine holds counts as held whatever address it listens on: the
-// wildcard and a specific address on the same port conflict, and the
-// restart frees both. If some other process holds the new address, the new
-// release does not come up and last-known-good comes back.
-func (d *Driver) checkPorts(config []byte) error {
+// checkPorts makes sure every address the new config listens on, on each
+// transport, is either free or held by the running engine (which will
+// release it on switch). A port the engine holds counts as held whatever
+// address it listens on: the wildcard and a specific address on the same
+// port conflict, and the restart frees both. TCP and UDP are apart, so a
+// TCP and a UDP listener can share a port number. A port held by the
+// service a release may take over counts as free; that service must hold
+// one. Otherwise a busy port fails with port_in_use, naming the processes
+// that hold it and their services. It returns the ports the service holds.
+func (d *Driver) checkPorts(config []byte, takeOver string) ([]string, error) {
+	busy := d.busyPorts(config)
+	var held []string
+	if takeOver != "" {
+		var err error
+		if held, err = takeoverPorts(takeOver, busy); err != nil {
+			return nil, err
+		}
+	}
+	var lines []string
+	for _, a := range busy {
+		if takeOver != "" && len(a.holders) > 0 && !slices.ContainsFunc(a.holders, func(o portowner.Owner) bool { return o.Unit != takeOver }) {
+			continue
+		}
+		if len(a.holders) == 0 {
+			lines = append(lines, a.String()+" another process")
+		}
+		for _, o := range a.holders {
+			lines = append(lines, a.String()+" "+o.String())
+		}
+	}
+	if len(lines) > 0 {
+		return nil, &StepError{Code: "port_in_use", Detail: strings.Join(lines, "\n")}
+	}
+	return held, nil
+}
+
+// busyPorts are the addresses of config that the running engine does not
+// hold and that can't be bound now, with the processes holding them.
+func (d *Driver) busyPorts(config []byte) []listenAddr {
 	d.mu.Lock()
-	var held map[string]bool
+	held := map[string]bool{}
+	var enginePID int
 	if d.running != nil {
 		if b, err := os.ReadFile(filepath.Join(d.currentLink(), "config.json")); err == nil {
-			held = map[string]bool{}
-			for _, p := range listenPorts(b) {
-				held["tcp "+portOf(p)] = true
+			for _, a := range configAddrs(b) {
+				held[a.Proto+" "+portOf(a.Addr)] = true
 			}
-			for _, p := range udpPorts(b) {
-				held["udp "+portOf(p)] = true
-			}
+		}
+		enginePID = d.adopted
+		if d.cmd != nil && d.cmd.Process != nil {
+			enginePID = d.cmd.Process.Pid
 		}
 	}
 	d.mu.Unlock()
-	for _, addr := range listenPorts(config) {
-		if held["tcp "+portOf(addr)] {
+	var busy []listenAddr
+	seen := map[string]bool{}
+	for _, a := range configAddrs(config) {
+		if held[a.Proto+" "+portOf(a.Addr)] || seen[a.String()] {
 			continue
 		}
-		l, err := net.Listen("tcp", addr)
-		if err != nil {
-			return &StepError{Code: "port_in_use", Detail: addr}
+		seen[a.String()] = true
+		var err error
+		if a.Proto == "tcp" {
+			var l net.Listener
+			if l, err = net.Listen("tcp", a.Addr); err == nil {
+				l.Close()
+			}
+		} else {
+			var l net.PacketConn
+			if l, err = net.ListenPacket("udp", a.Addr); err == nil {
+				l.Close()
+			}
 		}
-		l.Close()
-	}
-	for _, addr := range udpPorts(config) {
-		if held["udp "+portOf(addr)] {
+		if err == nil {
 			continue
 		}
-		l, err := net.ListenPacket("udp", addr)
-		if err != nil {
-			return &StepError{Code: "port_in_use", Detail: addr + "/udp"}
+		port, _ := strconv.Atoi(portOf(a.Addr))
+		for _, o := range portHolders(a.Proto, port) {
+			if o.PID != enginePID {
+				a.holders = append(a.holders, o)
+			}
 		}
-		l.Close()
+		busy = append(busy, a)
 	}
-	return nil
+	return busy
 }
 
 // Activate switches "current" to the prepared release and restarts the engine.
@@ -295,7 +388,24 @@ func (d *Driver) Activate(ctx context.Context, rev uint64, digest string) error 
 	if err != nil {
 		return &StepError{Code: "not_prepared", Detail: fmt.Sprintf("revision %d is not prepared", rev)}
 	}
+	if rel.TakeOverUnit != "" {
+		// Checked again: the ports may have changed hands since Prepare.
+		b, err := os.ReadFile(filepath.Join(dir, "config.json"))
+		if err != nil {
+			return err
+		}
+		ports, err := d.checkPorts(b, rel.TakeOverUnit)
+		if err != nil {
+			return err
+		}
+		if err := d.beginTakeover(ctx, rel, ports); err != nil {
+			return err
+		}
+	}
 	if err := swapLink(d.currentLink(), dir); err != nil {
+		if rel.TakeOverUnit != "" {
+			d.revertTakeover(ctx, rel.Revision, "engine_start_failed", false)
+		}
 		return err
 	}
 	users := usersOf(rel)
@@ -308,6 +418,13 @@ func (d *Driver) Activate(ctx context.Context, rev uint64, digest string) error 
 		se := &StepError{Code: "engine_start_failed", Detail: err.Error(), RolledBack: rbErr == nil}
 		if rbErr != nil {
 			se.Detail += "; restoring last-known-good also failed: " + rbErr.Error()
+		}
+		if rel.TakeOverUnit != "" {
+			if _, toErr := d.revertTakeover(ctx, rel.Revision, "engine_start_failed", false); toErr != nil {
+				se.Detail += "; starting " + rel.TakeOverUnit + " again failed: " + toErr.Error()
+			} else {
+				se.Detail += "; " + rel.TakeOverUnit + " started again"
+			}
 		}
 		return se
 	}
@@ -322,6 +439,7 @@ func (d *Driver) Commit(rev uint64) error {
 	if running == nil || running.Revision != rev {
 		return &StepError{Code: "not_running", Detail: fmt.Sprintf("revision %d is not running", rev)}
 	}
+	d.settleTakeover(rev)
 	dir := filepath.Join(d.releasesDir(), releaseName(running.Revision, running.ConfigDigest))
 	if err := swapLink(d.lkgLink(), dir); err != nil {
 		return err
@@ -340,8 +458,14 @@ func (d *Driver) Commit(rev uint64) error {
 	return nil
 }
 
-// Rollback restores last-known-good.
+// Rollback restores last-known-good, and starts a service the running
+// release took over again.
 func (d *Driver) Rollback(ctx context.Context) error {
+	if rel, _, _ := d.Running(); rel != nil && rel.TakeOverUnit != "" {
+		if pending, err := d.revertTakeover(ctx, rel.Revision, "rolled_back", true); pending {
+			return err
+		}
+	}
 	return d.restoreLKG(ctx)
 }
 
@@ -407,6 +531,7 @@ func (d *Driver) Resume(ctx context.Context) error {
 			}
 		}
 	}
+	defer d.resumeTakeover(ctx)
 	if pid := d.survivor(rel); pid > 0 {
 		if err := d.adopt(ctx, rel, pid, users); err == nil {
 			return nil
@@ -589,20 +714,34 @@ func (d *Driver) Resync(ctx context.Context) error {
 // Users already present with the same key are left alone, because re-adding
 // a user resets its counters. Removal takes a final snapshot, deletes the
 // user, then closes the user's open connections. The caller holds ssmMu.
+//
+// On a shared listener every user carries its route's tag, and a user whose
+// route is not on the listener is left out: without a tag it would match no
+// route. The listener's users are removed before any is added, so a
+// single-key listener can change device.
 func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, want map[string]string) error {
 	ssm := in.ssm()
 	have, err := ssm.Users(ctx)
 	if err != nil {
 		return err
 	}
-	present := map[string]string{}
+	present := map[string]SSMUser{}
 	for _, u := range have {
-		present[u.Username] = u.UPSK
+		present[u.Username] = u
+	}
+	tag := func(name string) (string, bool) {
+		if !in.Listener() {
+			return "", true
+		}
+		t, ok := in.Routes[in.Route(name)]
+		return t, ok && t != ""
 	}
 	h := d.hooks()
 	for name := range present {
 		if _, ok := want[name]; ok {
-			continue
+			if _, routed := tag(name); routed {
+				continue
+			}
 		}
 		h.BeforeRemove(ctx, v, in, name)
 		if err := ssm.Delete(ctx, name); err != nil {
@@ -610,19 +749,29 @@ func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, wan
 		}
 		h.AfterRemove(ctx, v, in, name)
 	}
+	var unrouted []string
 	for name, psk := range want {
+		rt, routed := tag(name)
+		if !routed {
+			unrouted = append(unrouted, name)
+			continue
+		}
 		cur, ok := present[name]
 		switch {
 		case !ok:
 			h.BeforeAdd(in, name)
-			if err := ssm.Add(ctx, name, psk); err != nil {
+			if err := ssm.Add(ctx, name, psk, rt); err != nil {
 				return err
 			}
-		case cur != "" && cur != psk:
-			if err := ssm.Update(ctx, name, psk); err != nil {
+		case cur.UPSK != "" && cur.UPSK != psk, cur.RouteTag != rt:
+			if err := ssm.Update(ctx, name, psk, rt); err != nil {
 				return err
 			}
 		}
+	}
+	if len(unrouted) > 0 {
+		slices.Sort(unrouted)
+		d.logger().Warn("left out users whose route is not on the shared listener", "inbound", in.InboundTag, "users", unrouted)
 	}
 	return nil
 }
@@ -640,10 +789,31 @@ func (d *Driver) LKGRevision() uint64 {
 	return rel.Revision
 }
 
-// SetUser adds or removes one user on the running release's managed inbounds
-// and remembers it for the next engine start. key gives the user's
-// credential on an inbound by its tag; a removal does not call it.
-func (d *Driver) SetUser(ctx context.Context, inboundTags []string, name string, key func(tag string) string, remove bool) error {
+// UserChange adds or removes one device on the running release's managed
+// inbounds.
+type UserChange struct {
+	Name string // the credential ID
+	// InboundTags are the inbounds other than shared listeners; empty means
+	// all of them.
+	InboundTags []string
+	// Key gives the device's credential on an inbound by its tag; a
+	// removal does not call it.
+	Key func(tag string) string
+	// Listeners are the device's routes on shared listeners, with their
+	// credentials unless it is a removal.
+	Listeners []ListenerUser
+	Remove    bool
+}
+
+// ListenerUser is a device's credential for one route on a shared listener.
+type ListenerUser struct {
+	ListenerTag, RouteInstanceID, Credential string
+}
+
+// SetUser applies a UserChange to the running engine and remembers it for
+// the next engine start. A removal with neither inbound tags nor listener
+// users removes the device from shared listeners too.
+func (d *Driver) SetUser(ctx context.Context, c UserChange) error {
 	d.ssmMu.Lock()
 	defer d.ssmMu.Unlock()
 	v := d.view()
@@ -655,22 +825,50 @@ func (d *Driver) SetUser(ctx context.Context, inboundTags []string, name string,
 		users = usersOf(v.Release)
 	}
 	tags := map[string]bool{}
-	for _, t := range inboundTags {
+	for _, t := range c.InboundTags {
 		tags[t] = true
 	}
+	everywhere := c.Remove && len(c.InboundTags) == 0 && len(c.Listeners) == 0
 	for _, in := range v.Release.ManagedInbounds {
-		if len(tags) > 0 && !tags[in.InboundTag] {
+		set := users[in.InboundTag]
+		if set == nil {
+			set = map[string]string{}
+			users[in.InboundTag] = set
+		}
+		changed := false
+		switch {
+		case in.Listener() && everywhere:
+			for user := range set {
+				if name, _ := SplitUser(user); name == c.Name {
+					delete(set, user)
+					changed = true
+				}
+			}
+		case in.Listener():
+			for _, l := range c.Listeners {
+				if l.ListenerTag != in.InboundTag {
+					continue
+				}
+				user := ListenerUserName(c.Name, l.RouteInstanceID)
+				if c.Remove {
+					delete(set, user)
+				} else {
+					set[user] = l.Credential
+				}
+				changed = true
+			}
+		case len(tags) == 0 || tags[in.InboundTag]:
+			if c.Remove {
+				delete(set, c.Name)
+			} else {
+				set[c.Name] = c.Key(in.InboundTag)
+			}
+			changed = true
+		}
+		if !changed {
 			continue
 		}
-		if users[in.InboundTag] == nil {
-			users[in.InboundTag] = map[string]string{}
-		}
-		if remove {
-			delete(users[in.InboundTag], name)
-		} else {
-			users[in.InboundTag][name] = key(in.InboundTag)
-		}
-		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, users[in.InboundTag])); err != nil {
+		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, set)); err != nil {
 			return err
 		}
 	}
@@ -1302,6 +1500,7 @@ type sbConfig struct {
 		Type       string `json:"type"`
 		Listen     string `json:"listen"`
 		ListenPort int    `json:"listen_port"`
+		Network    string `json:"network"`
 		TLS        *struct {
 			CertificatePath string `json:"certificate_path"`
 			KeyPath         string `json:"key_path"`
@@ -1318,21 +1517,70 @@ type sbConfig struct {
 // udpOnly are the inbound types that listen on UDP only, for QUIC.
 var udpOnly = []string{"hysteria", "hysteria2", "tuic"}
 
-// listenPorts are the TCP addresses a configuration listens on.
-func listenPorts(config []byte) []string {
+// bothByDefault are the inbound types whose "network" chooses TCP, UDP or,
+// when empty, both.
+var bothByDefault = []string{"shadowsocks", "direct"}
+
+// transports says whether an inbound listens on TCP and on UDP.
+func transports(typ, network string) (tcp, udp bool) {
+	switch {
+	case slices.Contains(udpOnly, typ):
+		return false, true
+	case network == "tcp":
+		return true, false
+	case network == "udp":
+		return false, true
+	case slices.Contains(bothByDefault, typ):
+		return true, true
+	}
+	return true, false
+}
+
+// listenAddr is an address a configuration listens on, by transport, and
+// who holds it when it is busy.
+type listenAddr struct {
+	Proto   string // "tcp" or "udp"
+	Addr    string // host:port
+	holders []portowner.Owner
+}
+
+func (a listenAddr) String() string { return a.Addr + "/" + a.Proto }
+
+// configAddrs are the addresses a configuration listens on, on each
+// transport.
+func configAddrs(config []byte) []listenAddr {
 	var c sbConfig
 	if json.Unmarshal(config, &c) != nil {
 		return nil
 	}
-	var out []string
+	var out []listenAddr
 	for _, in := range c.Inbounds {
-		if in.ListenPort > 0 && !slices.Contains(udpOnly, in.Type) {
-			out = append(out, net.JoinHostPort(orAny(in.Listen), strconv.Itoa(in.ListenPort)))
+		if in.ListenPort <= 0 {
+			continue
+		}
+		addr := net.JoinHostPort(orAny(in.Listen), strconv.Itoa(in.ListenPort))
+		tcp, udp := transports(in.Type, in.Network)
+		if tcp {
+			out = append(out, listenAddr{Proto: "tcp", Addr: addr})
+		}
+		if udp {
+			out = append(out, listenAddr{Proto: "udp", Addr: addr})
 		}
 	}
 	for _, s := range c.Services {
 		if s.ListenPort > 0 {
-			out = append(out, net.JoinHostPort(orAny(s.Listen), strconv.Itoa(s.ListenPort)))
+			out = append(out, listenAddr{Proto: "tcp", Addr: net.JoinHostPort(orAny(s.Listen), strconv.Itoa(s.ListenPort))})
+		}
+	}
+	return out
+}
+
+// listenPorts are the TCP addresses a configuration listens on.
+func listenPorts(config []byte) []string {
+	var out []string
+	for _, a := range configAddrs(config) {
+		if a.Proto == "tcp" {
+			out = append(out, a.Addr)
 		}
 	}
 	return out
@@ -1355,7 +1603,7 @@ func udpPorts(config []byte) []string {
 	}
 	var out []string
 	for _, in := range c.Inbounds {
-		if in.ListenPort > 0 && slices.Contains(udpOnly, in.Type) {
+		if tcp, udp := transports(in.Type, in.Network); in.ListenPort > 0 && udp && !tcp {
 			out = append(out, net.JoinHostPort(orAny(in.Listen), strconv.Itoa(in.ListenPort)))
 		}
 	}

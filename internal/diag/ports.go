@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/packet-boats/catboat-agent/diagnose"
+	"github.com/packet-boats/catboat-agent/internal/portowner"
 )
 
 // socket is a listening TCP socket or a bound UDP one from /proc/net.
@@ -183,6 +184,7 @@ func (o Options) ports(context.Context) diagnose.Outcome {
 		Proto   string   `json:"proto"`
 		Process string   `json:"process"`
 		PID     int      `json:"pid"`
+		Unit    string   `json:"unit,omitempty"` // the system service holding it, which a deployment may take over
 		Tags    []string `json:"tags"`
 	}
 	var conflicts []conflict
@@ -198,7 +200,7 @@ func (o Options) ports(context.Context) diagnose.Outcome {
 		if pid == 0 || pid == enginePID {
 			continue
 		}
-		c := conflict{Port: s.Port, Proto: s.Proto, Process: o.comm(pid), PID: pid, Tags: tags}
+		c := conflict{Port: s.Port, Proto: s.Proto, Process: o.comm(pid), PID: pid, Unit: portowner.Table{Root: o.Proc}.Unit(pid), Tags: tags}
 		if !slices.ContainsFunc(conflicts, func(x conflict) bool { return x.Port == c.Port && x.Proto == c.Proto && x.PID == c.PID }) {
 			conflicts = append(conflicts, c)
 		}

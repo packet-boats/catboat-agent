@@ -58,6 +58,7 @@ func fixture(t *testing.T) (state, proc string) {
 	writeFile(t, filepath.Join(proc, "4242", "comm"), "chantey\n")
 	writeFile(t, filepath.Join(proc, "4242", "status"), "Name:\tchantey\nVmRSS:\t   20480 kB\n")
 	writeFile(t, filepath.Join(proc, "4343", "comm"), "nginx\n")
+	writeFile(t, filepath.Join(proc, "4343", "cgroup"), "0::/system.slice/nginx.service\n")
 	writeFile(t, filepath.Join(proc, "4444", "comm"), "catboat-agent\n")
 	writeFile(t, filepath.Join(proc, "4444", "cmdline"), "catboat-agent\x00run\x00")
 	header := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
@@ -139,6 +140,7 @@ func TestDiagnose(t *testing.T) {
 		lines[l.Check] = l
 	}
 	if l := lines["ports"]; l.Status != diagnose.Failure || l.Code != "port_conflict" || !strings.Contains(mustJSON(l.Detail), `"process":"nginx"`) ||
+		!strings.Contains(mustJSON(l.Detail), `"unit":"nginx.service"`) ||
 		!strings.Contains(mustJSON(l.Detail), `"port":9443`) || strings.Contains(mustJSON(l.Detail), `"port":8443`) {
 		t.Errorf("ports: %+v", l)
 	}

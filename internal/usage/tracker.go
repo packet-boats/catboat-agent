@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -95,10 +96,7 @@ func (t *tracker) restart(v singbox.View) {
 	if v.Release == nil || !v.HasAPI {
 		return
 	}
-	for _, in := range v.Release.ManagedInbounds {
-		t.routes[in.InboundTag] = in.RouteInstanceID
-		t.ingress[in.InboundTag] = in.Ingress
-	}
+	t.routes, t.ingress = inboundRoutes(v.Release)
 	for _, g := range v.Release.FallbackGuards {
 		t.guards[g.InboundTag] = g
 	}
@@ -109,6 +107,22 @@ func (t *tracker) restart(v singbox.View) {
 	ctx, cancel := context.WithCancel(parent)
 	t.cancel, t.api = cancel, v.API
 	go t.follow(ctx, v.API)
+}
+
+// inboundRoutes maps the inbound tags connections carry to their route
+// instances, and says which are ingress inbounds. A shared listener's
+// connections take their route's tag once the user has logged in.
+func inboundRoutes(rel *singbox.Release) (routes map[string]string, ingress map[string]bool) {
+	routes, ingress = map[string]string{}, map[string]bool{}
+	for _, in := range rel.ManagedInbounds {
+		routes[in.InboundTag] = in.RouteInstanceID
+		ingress[in.InboundTag] = in.Ingress
+		for route, tag := range in.Routes {
+			routes[tag] = route
+			ingress[tag] = in.Ingress
+		}
+	}
+	return routes, ingress
 }
 
 func (t *tracker) follow(ctx context.Context, api singbox.API) {
@@ -363,47 +377,49 @@ func (t *tracker) checkSources(user string) {
 	}
 }
 
-// closeUser closes every tracked connection of user on an inbound and
-// returns how many it closed. A second pass a moment later catches
-// connections whose events had not arrived yet.
-func (t *tracker) closeUser(ctx context.Context, api singbox.API, tag, user string) int {
-	return t.closeMatching(ctx, api, tag, func(c *conn) bool { return c.info.User == user })
+// closeUser closes every tracked connection of user on an inbound, by the
+// tags its connections carry (singbox.ManagedInbound.Tags), and returns how
+// many it closed. A second pass a moment later catches connections whose
+// events had not arrived yet.
+func (t *tracker) closeUser(ctx context.Context, api singbox.API, tags []string, user string) int {
+	return t.closeMatching(ctx, api, tags, func(c *conn) bool { return c.info.User == user })
 }
 
-// closeDevice is closeUser for a device's key and its previous key.
-func (t *tracker) closeDevice(ctx context.Context, api singbox.API, tag, cred string) int {
-	return t.closeMatching(ctx, api, tag, func(c *conn) bool { return device(c.info.User) == cred })
+// closeDevice is closeUser for a device's key and its previous key, on every
+// route.
+func (t *tracker) closeDevice(ctx context.Context, api singbox.API, tags []string, cred string) int {
+	return t.closeMatching(ctx, api, tags, func(c *conn) bool { return device(c.info.User) == cred })
 }
 
 // closeBefore closes the connections a device opened with its own engine
 // user before a time: after a grace ended, the ones that came with a key
 // older than the device's current one.
-func (t *tracker) closeBefore(ctx context.Context, api singbox.API, tag, cred string, before time.Time) int {
-	return t.closeOnce(ctx, api, tag, func(c *conn) bool {
+func (t *tracker) closeBefore(ctx context.Context, api singbox.API, tags []string, cred string, before time.Time) int {
+	return t.closeOnce(ctx, api, tags, func(c *conn) bool {
 		first := c.info.CreatedAt
 		if first == 0 {
 			first = c.seen.UnixMilli()
 		}
-		return c.info.User == cred && first < before.UnixMilli()
+		return keyUser(c.info.User) == cred && first < before.UnixMilli()
 	})
 }
 
-func (t *tracker) closeMatching(ctx context.Context, api singbox.API, tag string, match func(*conn) bool) int {
-	n := t.closeOnce(ctx, api, tag, match)
+func (t *tracker) closeMatching(ctx context.Context, api singbox.API, tags []string, match func(*conn) bool) int {
+	n := t.closeOnce(ctx, api, tags, match)
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
 		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		t.closeOnce(cctx, api, tag, match)
+		t.closeOnce(cctx, api, tags, match)
 	}()
 	return n
 }
 
-func (t *tracker) closeOnce(ctx context.Context, api singbox.API, tag string, match func(*conn) bool) int {
+func (t *tracker) closeOnce(ctx context.Context, api singbox.API, tags []string, match func(*conn) bool) int {
 	t.mu.Lock()
 	var ids []string
 	for id, c := range t.conns {
-		if c.info.Inbound == tag && match(c) {
+		if slices.Contains(tags, c.info.Inbound) && match(c) {
 			ids = append(ids, id)
 		}
 	}
@@ -437,7 +453,7 @@ func (s *Service) Close(ctx context.Context, creds, ids []string) (int, error) {
 		for _, cred := range creds {
 			for _, in := range v.Release.ManagedInbounds {
 				if in.Ingress {
-					n += s.trk.closeDevice(ctx, v.API, in.InboundTag, cred)
+					n += s.trk.closeDevice(ctx, v.API, in.Tags(), cred)
 				}
 			}
 		}

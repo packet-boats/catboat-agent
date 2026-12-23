@@ -337,6 +337,44 @@ it, the Agent removes the old key and closes the device's connections that
 were opened with it. A device that is blocked or removed at the Host loses
 both keys.
 
+## Shared listeners
+
+Several routes can share one entry listener, such as the port an existing
+proxy server used, so that clients keep their address and credentials when
+the server moves to Catboat. The login picks the route: on a shared listener
+each device is an engine user per route it may use there, named
+`<device>@<route>`, with its credential for that route, and the Agent adds it
+with the route's tag. Once it has logged in, the engine routes, reports and
+closes its connections under that tag, so usage, budgets, the limit on source
+addresses, previous keys and removals work per route as on a listener of the
+route's own. A user whose route is not on the listener is left out. A
+single-key Shadowsocks 2022 listener, for clients that know one key, holds
+one device on one route and takes no previous key. Shared listeners need
+Chantey 1.14.10-chantey.2 or later; Agents list `listener_routing` and
+`ss2022_single_key`.
+
+## Ports and take-over
+
+Before a configuration is switched to, the Agent checks every address it
+listens on, TCP and UDP apart, so a TCP and a UDP listener can share a port
+number. A port held by another process fails the deployment with
+`port_in_use`, naming the process, its PID and the systemd service it runs
+in, read from `/proc`; `catboat-agent diagnose` names them too. Before a
+listener is made or a deployment planned, the control plane can ask whether
+a port is free (`port_probes`), and gets the same names back.
+
+The operator can let a deployment take over that service instead
+(`unit_takeover`). The Agent then checks that it is a system service holding
+one of the ports, stops it, and disables it if it was enabled, before it
+starts the engine. If the engine fails to start, verification fails, the
+control plane rolls back, or the deployment is neither verified nor
+committed within 60 seconds by the Host's clock, the Agent restores
+last-known-good and starts the service again, enabling it again if it was.
+The pending take-over is kept in `takeover.json` in the state directory, so
+an Agent restart in between still finishes it. The outcome is audited as
+`host.unit.takeover`. Services in containers, scopes or a user's session
+can't be taken over, nor can Catboat's own.
+
 ## IPv6
 
 The Agent tells the control plane the Host's stable global IPv6 address, the
@@ -364,7 +402,8 @@ and reports them as IPv4.
 | `api/agent/v1` | the Agent protocol (protobuf; `buf generate`) |
 | `manifest` | signed manifests of the engine and the Agent: format, signing, verification, revoked builds |
 | `release` | `build.sh`, the reproducible release archives |
-| `internal/engine/singbox` | install, check, run, switch, roll back; SSM and API Service clients |
+| `internal/engine/singbox` | install, check, run, switch, roll back, take over a service's ports; SSM and API Service clients |
+| `internal/portowner` | who holds a port, and their systemd service, from `/proc` |
 | `internal/control` | the control stream and command handling |
 | `internal/selfupdate` | the Agent's own releases: staging, switching, probation and rollback |
 | `internal/selinux` | SELinux's type for programs, for the engine and the Agent's releases under the state directory |

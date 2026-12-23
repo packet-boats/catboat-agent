@@ -56,7 +56,7 @@ var capabilities = []string{"install_engine", "prepare", "activate", "verify", "
 	"budgets", "policy", "close", "report_usage", "report_audit", "report_device_sources", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
 	"rollback_agent", "route_health", "previous_keys", "ipv6", "issued_certificates", "clock_offset", "virtualization",
-	"remove_certificates", "http_nodes"}
+	"remove_certificates", "http_nodes", "listener_routing", "ss2022_single_key", "unit_takeover", "port_probes"}
 
 // Capabilities are the controller messages this Agent handles, as its
 // heartbeat lists them.
@@ -182,7 +182,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.usage = &usage.Service{StateDir: a.StateDir, Log: a.Log, Audit: a.audit, Sources: a.sources, Interfaces: a.MeterInterfaces,
 		Chaos: a.ChaosUsage}
-	a.driver = &singbox.Driver{StateDir: a.StateDir, Log: a.Log, Hooks: a.usage, User: a.EngineUser}
+	a.driver = &singbox.Driver{StateDir: a.StateDir, Log: a.Log, Hooks: a.usage, User: a.EngineUser, OnTakeover: a.auditTakeover}
 	if a.EngineSystemd {
 		id := strings.ReplaceAll(a.enr.HostID, "-", "")
 		a.driver.Unit = "chantey@" + id[:min(8, len(id))] + ".service"
@@ -718,6 +718,7 @@ func (a *Agent) dispatch(ctx context.Context, msg *agentv1.ControllerEnvelope) *
 		return a.deploymentEvent(b.Activate.Revision, agentv1.DeploymentPhase_DEPLOYMENT_PHASE_ACTIVATE, err, nil)
 	case *agentv1.ControllerEnvelope_Verify:
 		probes, err := a.verify(ctx, b.Verify.Revision)
+		err = a.driver.VerifyDone(ctx, b.Verify.Revision, err)
 		return a.deploymentEvent(b.Verify.Revision, agentv1.DeploymentPhase_DEPLOYMENT_PHASE_VERIFY, err, probes)
 	case *agentv1.ControllerEnvelope_Commit:
 		err := a.driver.Commit(b.Commit.Revision)
@@ -1075,10 +1076,12 @@ func (a *Agent) fetch(ctx context.Context, name, sum string, w io.Writer) error 
 }
 
 func (a *Agent) prepare(ctx context.Context, p *agentv1.PrepareDeployment) *agentv1.AgentEnvelope {
-	rel := singbox.Release{Revision: p.Revision, ConfigDigest: p.ConfigDigest, EngineVersion: p.EngineVersion}
+	rel := singbox.Release{Revision: p.Revision, ConfigDigest: p.ConfigDigest, EngineVersion: p.EngineVersion,
+		TakeOverUnit: p.TakeOverUnit}
 	for _, in := range p.ManagedInbounds {
 		rel.ManagedInbounds = append(rel.ManagedInbounds, singbox.ManagedInbound{InboundTag: in.InboundTag, SSMPath: in.SsmPath,
-			SSMPort: in.SsmPort, Users: inboundUsers(in), RouteInstanceID: in.RouteInstanceId, Ingress: in.Ingress})
+			SSMPort: in.SsmPort, Users: inboundUsers(in), RouteInstanceID: in.RouteInstanceId, Ingress: in.Ingress,
+			Routes: in.ListenerRoutes, SingleKey: in.SingleKey})
 	}
 	a.usage.SetUsers(p.ManagedInbounds)
 	for _, g := range p.FallbackGuards {
@@ -1099,8 +1102,31 @@ func (a *Agent) prepare(ctx context.Context, p *agentv1.PrepareDeployment) *agen
 // inboundUsers maps the names of an inbound's users to their credentials on
 // it. On an ingress inbound, a device's previous key is a user of its own;
 // the usage service keeps it only while its grace lasts.
+//
+// On a shared listener a device has one user per route, named
+// "<credential ID>@<route instance ID>", with the credential its
+// ListenerUser gives; a single-key listener takes no previous key.
 func inboundUsers(in *agentv1.ManagedInbound) map[string]string {
 	users := map[string]string{}
+	if len(in.ListenerRoutes) > 0 {
+		for _, u := range in.Users {
+			for _, l := range u.ListenerUsers {
+				if l.ListenerTag == in.InboundTag {
+					users[singbox.ListenerUserName(u.Name, l.RouteInstanceId)] = l.Credential
+				}
+			}
+			p := u.Previous
+			if !in.Ingress || in.SingleKey || p == nil {
+				continue
+			}
+			for _, l := range p.ListenerUsers {
+				if l.ListenerTag == in.InboundTag {
+					users[singbox.ListenerUserName(usage.PreviousName(u.Name, p), l.RouteInstanceId)] = l.Credential
+				}
+			}
+		}
+		return users
+	}
 	for _, u := range in.Users {
 		users[u.Name] = credential(u.InboundCredentials, u.UserPsk, in.InboundTag)
 		if p := u.Previous; in.Ingress && p != nil {
@@ -1108,6 +1134,14 @@ func inboundUsers(in *agentv1.ManagedInbound) map[string]string {
 		}
 	}
 	return users
+}
+
+func listenerUsers(ls []*agentv1.ListenerUser) []singbox.ListenerUser {
+	out := make([]singbox.ListenerUser, 0, len(ls))
+	for _, l := range ls {
+		out = append(out, singbox.ListenerUser{ListenerTag: l.ListenerTag, RouteInstanceID: l.RouteInstanceId, Credential: l.Credential})
+	}
+	return out
 }
 
 // credential is a user's credential on the inbound tag: the one given for
@@ -1176,11 +1210,13 @@ func (a *Agent) credentials(ctx context.Context, c *agentv1.CredentialChange) *a
 	switch c.Action {
 	case agentv1.CredentialChange_ADD, agentv1.CredentialChange_RESUME:
 		key := func(tag string) string { return credential(c.InboundCredentials, c.UserPsk, tag) }
-		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, key, false)
+		err = a.driver.SetUser(ctx, singbox.UserChange{Name: c.CredentialId, InboundTags: c.InboundTags, Key: key,
+			Listeners: listenerUsers(c.ListenerUsers)})
 	case agentv1.CredentialChange_REVOKE, agentv1.CredentialChange_SUSPEND:
 		// The removal takes a final snapshot, deletes the user and closes
 		// its open connections.
-		err = a.driver.SetUser(ctx, c.InboundTags, c.CredentialId, nil, true)
+		err = a.driver.SetUser(ctx, singbox.UserChange{Name: c.CredentialId, InboundTags: c.InboundTags,
+			Listeners: listenerUsers(c.ListenerUsers), Remove: true})
 	default:
 		err = errors.New("unknown action")
 	}
@@ -1195,6 +1231,9 @@ func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1
 	results := a.realityProbes(ctx, p.RealityTargets)
 	if p.Host != nil {
 		results = append(results, a.hostProbes(ctx, p.Host)...)
+	}
+	for _, pp := range p.Ports {
+		results = append(results, a.portProbe(pp))
 	}
 	for _, n := range p.Nodes {
 		var r probe.NodeResult
@@ -1343,6 +1382,47 @@ func result(target, prop string, err error, value string, at *timestamppb.Timest
 	r := &agentv1.ProbeResult{TargetId: target, Property: prop, Result: agentv1.Result_RESULT_OK, Value: value, CheckedAt: at, LatencyMs: latency}
 	if err != nil {
 		r.Result, r.ErrorDetail = agentv1.Result_RESULT_FAILED, err.Error()
+	}
+	return r
+}
+
+// auditTakeover records how a take-over of a systemd service ended.
+func (a *Agent) auditTakeover(r singbox.TakeoverResult) {
+	p := map[string]any{"unit": r.Unit, "revision": r.Revision, "ports": r.Ports}
+	if r.Succeeded {
+		a.audit.Add("host.unit.takeover", "host", a.enr.HostID, "succeeded", "the release passed verification; the service stays stopped", p)
+		return
+	}
+	p["reason"] = r.Reason
+	reason := "the service runs again: " + r.Reason
+	if r.Error != "" {
+		p["error"] = r.Error
+		reason = "the service could not be started again: " + r.Reason
+	}
+	a.audit.Add("host.unit.takeover", "host", a.enr.HostID, "failed", reason, p)
+}
+
+// portProbe answers a PortProbe.
+func (a *Agent) portProbe(p *agentv1.PortProbe) *agentv1.ProbeResult {
+	r := &agentv1.ProbeResult{TargetId: p.PortId, Property: "port_free", CheckedAt: timestamppb.Now(), Result: agentv1.Result_RESULT_OK}
+	if p.Proto != "tcp" && p.Proto != "udp" || p.Port == 0 || p.Port > 65535 {
+		r.Result, r.ErrorDetail = agentv1.Result_RESULT_FAILED, "proto must be tcp or udp, and port 1-65535"
+		return r
+	}
+	free, engine, holders := a.driver.ProbePort(p.Proto, p.Address, int(p.Port))
+	switch {
+	case engine:
+		r.Value = "engine"
+	case !free:
+		r.Result, r.ErrorDetail = agentv1.Result_RESULT_FAILED, "the port is in use"
+		var lines []string
+		for _, h := range holders {
+			lines = append(lines, h.String())
+		}
+		if len(lines) == 0 {
+			lines = []string{"another process"}
+		}
+		r.Value = strings.Join(lines, "\n")
 	}
 	return r
 }

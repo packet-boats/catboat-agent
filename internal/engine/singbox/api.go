@@ -29,6 +29,7 @@ type SSM struct {
 type SSMUser struct {
 	Username      string `json:"username"`
 	UPSK          string `json:"uPSK,omitempty"`
+	RouteTag      string `json:"routeTag,omitempty"` // Chantey: the route a shared listener's user reaches
 	UplinkBytes   int64  `json:"uplinkBytes,omitempty"`
 	DownlinkBytes int64  `json:"downlinkBytes,omitempty"`
 }
@@ -91,14 +92,16 @@ func (s SSM) Users(ctx context.Context) ([]SSMUser, error) {
 	return v.Users, err
 }
 
-func (s SSM) Add(ctx context.Context, name, psk string) error {
-	return s.do(ctx, http.MethodPost, "/users", SSMUser{Username: name, UPSK: psk}, nil)
+// Add adds a user. routeTag, on a shared listener, is the tag its
+// connections take once it has logged in; empty adds none.
+func (s SSM) Add(ctx context.Context, name, psk, routeTag string) error {
+	return s.do(ctx, http.MethodPost, "/users", SSMUser{Username: name, UPSK: psk, RouteTag: routeTag}, nil)
 }
 
-// Update changes a user's key. The counters are kept (per the sing-box
-// source; not yet tested).
-func (s SSM) Update(ctx context.Context, name, psk string) error {
-	return s.do(ctx, http.MethodPut, "/users/"+name, SSMUser{Username: name, UPSK: psk}, nil)
+// Update changes a user's key, and its route tag unless routeTag is empty.
+// The counters are kept (per the sing-box source; not yet tested).
+func (s SSM) Update(ctx context.Context, name, psk, routeTag string) error {
+	return s.do(ctx, http.MethodPut, "/users/"+name, SSMUser{Username: name, UPSK: psk, RouteTag: routeTag}, nil)
 }
 
 func (s SSM) Delete(ctx context.Context, name string) error {
