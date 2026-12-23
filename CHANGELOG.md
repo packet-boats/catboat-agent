@@ -2,6 +2,12 @@
 
 What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) are for Packet Boats' own testing and are not published.
 
+## Unreleased
+
+### Added
+
+- Ubuntu 26.04 LTS is tested: `test/distros/run.sh`, and so the `distros` workflow, boots it with its own systemd (259) and runs the engine driver tests and the install steps there, as on the other tested systems. The Agent needed no change. On a machine that still mounts cgroup v1, `run.sh` now gives the distributions cgroup v2, which systemd 258 and later need to boot.
+
 ## 1.0.1
 
 ### Fixed

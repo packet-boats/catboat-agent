@@ -13,11 +13,16 @@
 # file systems between runs.
 set -euo pipefail
 
-DISTROS=${DISTROS:-"debian:12 debian:13 ubuntu:22.04 ubuntu:24.04 almalinux:9 almalinux:10 almalinux:8"}
+DISTROS=${DISTROS:-"debian:12 debian:13 ubuntu:22.04 ubuntu:24.04 ubuntu:26.04 almalinux:9 almalinux:10 almalinux:8"}
 WORK=${WORK:-/tmp/catboat-distros}
 CHANTEY=${CHANTEY:?set CHANTEY to a Chantey binary}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 [ $# -gt 0 ] && DISTROS="$*"
+
+# systemd 258 and later (Ubuntu 26.04 has 259) refuse to boot with cgroup v1.
+# On a host that still mounts it, as some container sandboxes do, give the
+# machines cgroup v2. GitHub's runners use cgroup v2, where this changes nothing.
+[ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] || export SYSTEMD_NSPAWN_UNIFIED_HIERARCHY=1
 
 mkdir -p "$WORK/bin"
 echo "building the Agent and the driver tests"

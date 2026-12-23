@@ -204,10 +204,10 @@ Catboat sees the Host offline until it is removed there too.
 
 ## Supported systems
 
-Linux on amd64 and arm64 with systemd. Debian 12 and 13, Ubuntu 22.04 and
-24.04, and AlmaLinux 8, 9 and 10 (the same releases as RHEL and Rocky Linux)
-are tested: `test/distros/run.sh` boots each one with its own systemd in a
-container and runs the driver tests and the install steps above. CI also
+Linux on amd64 and arm64 with systemd. Debian 12 and 13, Ubuntu 22.04, 24.04
+and 26.04, and AlmaLinux 8, 9 and 10 (the same releases as RHEL and Rocky
+Linux) are tested: `test/distros/run.sh` boots each one with its own systemd
+in a container and runs the driver tests and the install steps above. CI also
 builds for arm64 and runs the unit tests there under emulation. A systemd
 that does not know some of the engine unit's sandbox settings, such as 239
 on RHEL 8, runs the unit without them, and the Agent logs which; before
