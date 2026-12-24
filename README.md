@@ -327,15 +327,17 @@ does that with its own IP databases.
 
 When the control plane rotates a device's key routinely, it sends the
 device's old key along with the new one and the time the old key stops
-working, so a client keeps working until it updates. The Agent adds the old
-key to the engine as a second user named after the device and the key
-(`<device>~<digest>`), and counts everything it carries as the same device:
-usage, budgets, the limit on source addresses and the device sources. When
-the time comes, by the Host's own clock and also while the control plane
-can't be reached, or as soon as the control plane sends the device without
-it, the Agent removes the old key and closes the device's connections that
-were opened with it. A device that is blocked or removed at the Host loses
-both keys.
+working, so a client keeps working until it updates. In the engine each key
+is a user of its own. The user with the old key stays as it is, open
+connections included, and the Agent adds the new key as a second user named
+after the device and the key (`<device>~<digest>`). It counts everything the
+two carry as the same device: usage, budgets, the limit on source addresses
+and the device sources. When the time comes, by the Host's own clock and
+also while the control plane can't be reached, or as soon as the control
+plane sends the device without it, the Agent removes the user with the old
+key, which ends the connections and multiplexed sessions opened with it. A
+key that changes without a grace ends the same way at once. A device that is
+blocked or removed at the Host loses both keys.
 
 ## Shared listeners
 

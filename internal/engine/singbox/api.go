@@ -34,6 +34,9 @@ type SSMUser struct {
 	DownlinkBytes int64  `json:"downlinkBytes,omitempty"`
 }
 
+// hasKey says whether the user has this key, as far as the engine tells.
+func (u SSMUser) hasKey(key string) bool { return u.UPSK == key || u.UPSK == "" }
+
 var ErrSSMNotFound = errors.New("ssm: user not found")
 
 var ssmHTTP = &http.Client{Timeout: 5 * time.Second}

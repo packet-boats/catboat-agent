@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -724,6 +725,12 @@ const holdTag = "catboat-hold"
 // a user resets its counters. Removal takes a final snapshot, deletes the
 // user, then closes the user's open connections. The caller holds ssmMu.
 //
+// An engine user keeps its key for life. When a device's key changes, the
+// new key is a new user (engineNames), and the user with the old key goes
+// when that key's grace ends or, without one, at once. Its connections go
+// with it, and so do its multiplexed sessions, in which a client could open
+// streams for as long as it liked and which only the engine can close.
+//
 // On a shared listener every user carries its route's tag, and a user whose
 // route is not on the listener is left out: without a tag it would match no
 // route. The listener's users are removed before any is added, so a
@@ -740,6 +747,8 @@ func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, use
 	for _, u := range have {
 		present[u.Username] = u
 	}
+	names := engineNames(present, want, held)
+	want, held = renamed(want, names), renamed(held, names)
 	tag := func(name string) (string, bool) {
 		if !in.Listener() {
 			return "", true
@@ -748,8 +757,8 @@ func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, use
 		return t, ok && t != ""
 	}
 	holding := d.hold(ctx, in, held, present)
-	for name := range present {
-		if _, ok := want[name]; ok {
+	for name, cur := range present {
+		if psk, ok := want[name]; ok && cur.hasKey(psk) {
 			if _, routed := tag(name); routed {
 				continue
 			}
@@ -762,6 +771,7 @@ func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, use
 			return err
 		}
 		h.AfterRemove(ctx, v, in, name)
+		delete(present, name)
 	}
 	var unrouted []string
 	for name, psk := range want {
@@ -781,7 +791,7 @@ func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, use
 			if err := ssm.Untag(ctx, name, psk); err != nil {
 				return err
 			}
-		case cur.UPSK != "" && cur.UPSK != psk, cur.RouteTag != rt:
+		case cur.RouteTag != rt:
 			if err := ssm.Update(ctx, name, psk, rt); err != nil {
 				return err
 			}
@@ -792,6 +802,67 @@ func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, use
 		d.logger().Warn("left out users whose route is not on the shared listener", "inbound", in.InboundTag, "users", unrouted)
 	}
 	return nil
+}
+
+// engineNames gives each user of sets its name in the engine. A user whose
+// key the engine has, under any name of the same device and route, keeps that
+// name. Otherwise it gets its own name, or, while a user that stays has that
+// name with another key, one made from the device and the new key.
+func engineNames(present map[string]SSMUser, sets ...map[string]string) map[string]string {
+	users := map[string]string{}
+	for _, set := range sets {
+		maps.Copy(users, set)
+	}
+	order := slices.Sorted(maps.Keys(users))
+	names, taken := map[string]string{}, map[string]bool{}
+	assign := func(user, name string) { names[user], taken[name] = name, true }
+	for _, user := range order {
+		if cur, ok := present[user]; ok && cur.hasKey(users[user]) {
+			assign(user, user)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(present)) {
+		for _, user := range order {
+			if names[user] == "" && !taken[name] && deviceRoute(name) == deviceRoute(user) && present[name].UPSK == users[user] {
+				assign(user, name)
+			}
+		}
+	}
+	for _, user := range order {
+		switch {
+		case names[user] != "":
+		case !taken[user]:
+			assign(user, user)
+		default:
+			device, route, listener := strings.Cut(deviceRoute(user), "@")
+			sum := sha256.Sum256([]byte("key\x00" + users[user]))
+			name := device + "~" + hex.EncodeToString(sum[:6])
+			if listener {
+				name = ListenerUserName(name, route)
+			}
+			assign(user, name)
+		}
+	}
+	return names
+}
+
+// deviceRoute is an engine user's device and route, without the "~" and
+// digest that tell the device's keys apart.
+func deviceRoute(user string) string {
+	name, route, listener := strings.Cut(user, "@")
+	device, _, _ := strings.Cut(name, "~")
+	if listener {
+		return ListenerUserName(device, route)
+	}
+	return device
+}
+
+func renamed(users, names map[string]string) map[string]string {
+	out := make(map[string]string, len(users))
+	for user, key := range users {
+		out[names[user]] = key
+	}
+	return out
 }
 
 // hold gives the held users that are present the hold tag, and returns those

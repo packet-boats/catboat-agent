@@ -15,13 +15,15 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 )
 
-// A device's previous key, after a routine rotation, is a second engine user
-// on each ingress inbound, named after the device and the key. Everything
-// the Agent counts per device (usage, budgets, max_ips and device sources)
-// goes to the device, so the two users count as one.
+// A device's previous key, after a routine rotation, is a second user on each
+// ingress inbound, named after the device and the key. Everything the Agent
+// counts per device (usage, budgets, max_ips and device sources) goes to the
+// device, so the two users count as one. The driver chooses which of the two
+// the engine user already there goes on as (singbox: engineNames): the one
+// with its key.
 
-// PreviousName is the engine user that carries a device's previous key on
-// inbounds other than shared listeners: the device's name, "~" and the start
+// PreviousName is the user that carries a device's previous key on inbounds
+// other than shared listeners: the device's name, "~" and the start
 // of a digest of the key, so the key of a later rotation is a new user.
 // Device names are IDs and never hold "~" or "@".
 func PreviousName(cred string, p *agentv1.PreviousKey) string {
@@ -41,7 +43,7 @@ func PreviousName(cred string, p *agentv1.PreviousKey) string {
 	return cred + "~" + hex.EncodeToString(h.Sum(nil)[:6])
 }
 
-// PreviousListenerName is the engine user that carries a device's previous
+// PreviousListenerName is the user that carries a device's previous
 // credential for one route on a shared listener. Its digest covers that
 // route's credential alone, so a route that leaves its old credential, or
 // whose grace ends, does not touch the device's other routes.
@@ -72,7 +74,7 @@ func keyUser(name string) string {
 // grace is a device's previous key at this Host, or its previous credential
 // for one route on a shared listener.
 type grace struct {
-	Name string `json:"name"` // the engine user
+	Name string `json:"name"` // the user, as in PreviousName
 	// Since is when this Agent first had the new key. The device's
 	// connections opened before it used an older key.
 	Since time.Time `json:"since"`
@@ -165,9 +167,10 @@ func (s *Service) nextGrace(cred, route string, old, next *grace, now time.Time)
 }
 
 // endGraceLocked ends a grace. The previous key's user leaves the engine at
-// the next sync, which closes its connections, and the device's connections
-// opened before the rotation are closed by the next enforcement. The caller
-// holds s.mu.
+// the next sync, which closes its connections. The next enforcement closes
+// the connections of the device's own user from before the rotation: Agents
+// up to 1.0.1 gave that user the new key, so after an update during a grace
+// some may be the old key's. The caller holds s.mu.
 func (s *Service) endGraceLocked(cred, route string, g *grace) {
 	g.Ended = true
 	s.st.Ending = append(s.st.Ending, graceEnd{Credential: cred, Route: route, Before: g.Since})
