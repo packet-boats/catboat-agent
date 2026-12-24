@@ -151,6 +151,9 @@ type meta struct {
 	MaxIPs    uint32     `json:"max_ips,omitempty"`
 	V6Prefix  uint32     `json:"ipv6_prefix,omitempty"` // max_ips counts IPv6 sources by this prefix; 0 is 64
 	Previous  *grace     `json:"previous,omitempty"`    // the previous key after a routine rotation
+	// Listeners are the previous credentials on shared listeners, by
+	// listener tag and route instance.
+	Listeners map[string]map[string]*grace `json:"listeners,omitempty"`
 }
 
 func (s *Service) path() string { return filepath.Join(s.StateDir, "usage.json") }
@@ -490,7 +493,7 @@ func (s *Service) Effective(in singbox.ManagedInbound, users map[string]string) 
 			// A previous key works while its grace lasts and the
 			// device has its new key here, on the same route.
 			own := d + strings.TrimPrefix(name, k)
-			if _, ok := users[own]; !ok || !s.previousLive(k, now) {
+			if _, ok := users[own]; !ok || !s.previousLive(in, name, now) {
 				continue
 			}
 		}
@@ -570,7 +573,14 @@ func (s *Service) SetUsers(inbounds []*agentv1.ManagedInbound) {
 				t := u.ExpiresAt.AsTime()
 				m.ExpiresAt = &t
 			}
-			if in.Ingress {
+			// An inbound speaks for its own graces: a shared listener for
+			// its routes, the others for the device's key.
+			was := s.st.Users[u.Name]
+			m.Previous, m.Listeners = was.Previous, was.Listeners
+			switch {
+			case in.Ingress && len(in.ListenerRoutes) > 0:
+				s.setPreviousListener(u.Name, in.InboundTag, u.Previous, &m, now)
+			case in.Ingress:
 				s.setPrevious(u.Name, u.Previous, &m, now)
 			}
 			s.st.Users[u.Name] = m

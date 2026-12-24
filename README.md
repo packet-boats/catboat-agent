@@ -347,7 +347,9 @@ each device is an engine user per route it may use there, named
 with the route's tag. Once it has logged in, the engine routes, reports and
 closes its connections under that tag, so usage, budgets, the limit on source
 addresses, previous keys and removals work per route as on a listener of the
-route's own. A user whose route is not on the listener is left out. A
+route's own. When a device's key changes on several routes, each route keeps
+its previous credential until its own time (`ListenerUser.until`). A user
+whose route is not on the listener is left out. A
 single-key Shadowsocks 2022 listener, for clients that know one key, holds
 one device on one route and takes no previous key. Shared listeners need
 Chantey 1.14.10-chantey.2 or later; Agents list `listener_routing` and

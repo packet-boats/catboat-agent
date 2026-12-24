@@ -1120,8 +1120,8 @@ func inboundUsers(in *agentv1.ManagedInbound) map[string]string {
 				continue
 			}
 			for _, l := range p.ListenerUsers {
-				if l.ListenerTag == in.InboundTag {
-					users[singbox.ListenerUserName(usage.PreviousName(u.Name, p), l.RouteInstanceId)] = l.Credential
+				if l.ListenerTag == in.InboundTag && l.Credential != "" {
+					users[usage.PreviousListenerName(u.Name, l)] = l.Credential
 				}
 			}
 		}
@@ -1130,7 +1130,10 @@ func inboundUsers(in *agentv1.ManagedInbound) map[string]string {
 	for _, u := range in.Users {
 		users[u.Name] = credential(u.InboundCredentials, u.UserPsk, in.InboundTag)
 		if p := u.Previous; in.Ingress && p != nil {
-			users[usage.PreviousName(u.Name, p)] = credential(p.InboundCredentials, p.UserPsk, in.InboundTag)
+			// Empty when only shared listeners have an old credential.
+			if c := credential(p.InboundCredentials, p.UserPsk, in.InboundTag); c != "" {
+				users[usage.PreviousName(u.Name, p)] = c
+			}
 		}
 	}
 	return users

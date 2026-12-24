@@ -393,18 +393,28 @@ func (t *tracker) closeDevice(ctx context.Context, api singbox.API, tags []strin
 
 // closeBefore closes the connections a device opened with its own engine
 // user before a time: after a grace ended, the ones that came with a key
-// older than the device's current one.
-func (t *tracker) closeBefore(ctx context.Context, api singbox.API, tags []string, cred string, before time.Time) int {
+// older than the device's current one. On a shared listener route is the
+// route whose grace ended; it is empty for the other inbounds.
+func (t *tracker) closeBefore(ctx context.Context, api singbox.API, tags []string, cred, route string, before time.Time) int {
+	own := cred
+	if route != "" {
+		own = singbox.ListenerUserName(cred, route)
+	}
 	return t.closeOnce(ctx, api, tags, func(c *conn) bool {
 		first := c.info.CreatedAt
 		if first == 0 {
 			first = c.seen.UnixMilli()
 		}
-		return keyUser(c.info.User) == cred && first < before.UnixMilli()
+		return c.info.User == own && first < before.UnixMilli()
 	})
 }
 
-func (t *tracker) closeMatching(ctx context.Context, api singbox.API, tags []string, match func(*conn) bool) int {
+// closeMatching closes the connections that match now, and in a second pass
+// those that were open by now but whose events arrive late. Connections
+// opened since stay: the user may have been added again.
+func (t *tracker) closeMatching(ctx context.Context, api singbox.API, tags []string, all func(*conn) bool) int {
+	now := time.Now().UnixMilli()
+	match := func(c *conn) bool { return all(c) && c.info.CreatedAt <= now }
 	n := t.closeOnce(ctx, api, tags, match)
 	go func() {
 		time.Sleep(1500 * time.Millisecond)

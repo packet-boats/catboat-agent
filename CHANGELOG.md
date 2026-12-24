@@ -6,7 +6,7 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 
 ### Added
 
-- Shared listeners: several routes can share one entry listener, and the login picks the route. The control plane sends a listener's routes (`ManagedInbound.listener_routes`) and each device's credential per route (`ListenerUser`, in `ManagedUser`, `PreviousKey` and `CredentialChange`); the Agent adds a user per device and route, named `<device>@<route>`, with the route's tag, and meters, limits and closes per route as before. Needs Chantey 1.14.10-chantey.2. Capability `listener_routing`.
+- Shared listeners: several routes can share one entry listener, and the login picks the route. The control plane sends a listener's routes (`ManagedInbound.listener_routes`) and each device's credential per route (`ListenerUser`, in `ManagedUser`, `PreviousKey` and `CredentialChange`); the Agent adds a user per device and route, named `<device>@<route>`, with the route's tag, and meters, limits and closes per route as before. Each route has a grace of its own for the previous credential (`ListenerUser.until`). Needs Chantey 1.14.10-chantey.2. Capability `listener_routing`.
 - Single-key Shadowsocks 2022 listeners (`ManagedInbound.single_key`), for clients that know one key: one device on one route, with no previous key. Capability `ss2022_single_key`.
 - Take-over of a systemd service holding ports a deployment needs (`PrepareDeployment.take_over_unit`): the Agent stops and disables it before starting the engine, and starts it again unless the deployment is verified or committed within 60 seconds. Audited as `host.unit.takeover`. Capability `unit_takeover`.
 - `port_in_use` names the process, PID and systemd service holding each port, and `catboat-agent diagnose` names the service. A port probe (`ProbeConfig.ports`, capability `port_probes`) tells the control plane before planning whether a port is free and who holds it.
@@ -22,6 +22,7 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 
 ### Fixed
 
+- A device removed from a route and added again within two seconds keeps the connections it opens after it is back. The Agent closes a removed device's connections twice, the second time for those that were still logging in, and the second pass closed the new ones too.
 - When a Host is removed from Catboat, the Agent no longer logs the error "could not stop and disable the Agent's unit; do it by hand" while systemd stops and disables the unit as asked. Stopping the unit also ended the `systemctl` command the Agent had run, and the Agent took that for a failure. It now disables the unit, then asks systemd to stop it, and logs that at INFO. A real failure is still an error, with systemctl's exit status and the command to run by hand.
 
 ## 1.0.0

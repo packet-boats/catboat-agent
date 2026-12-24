@@ -389,6 +389,10 @@ message ListenerUser {
   string listener_tag = 1;                   // the shared listener's inbound tag
   string route_instance_id = 2;              // one of the listener's listener_routes
   string credential = 3;
+  // until is read in PreviousKey.listener_users only: when the route's old
+  // credential stops working. Unset, PreviousKey.until counts. Routes can
+  // leave an imported credential at different times, so each has its own.
+  google.protobuf.Timestamp until = 4;
 }
 
 // PreviousKey is a device's key before a routine rotation. The Agent accepts
@@ -401,7 +405,11 @@ message PreviousKey {
   string user_psk = 1;                       // as ManagedUser.user_psk
   map<string, string> inbound_credentials = 2; // as ManagedUser.inbound_credentials
   google.protobuf.Timestamp until = 3;
-  repeated ListenerUser listener_users = 4;  // as ManagedUser.listener_users; not on single_key listeners
+  // listener_users are the old credentials on shared listeners, one per
+  // route, as ManagedUser.listener_users; not on single_key listeners. Each
+  // has a grace of its own: a listener's users in a user set say which of
+  // its routes still have one. A previous key may carry only these.
+  repeated ListenerUser listener_users = 4;
 }
 
 // PathCheck: dial the echo endpoint through a local probe inbound and compare

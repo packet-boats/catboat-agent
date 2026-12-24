@@ -196,15 +196,23 @@ func TestInboundUsersOnListener(t *testing.T) {
 				ListenerUsers: []*agentv1.ListenerUser{lu("listener-1", "r1", "uuid-1"), lu("listener-1", "r2", "uuid-2"), lu("listener-9", "r9", "x")}},
 			{Name: "b", UserPsk: "cHNr"},
 		}}
-	pn := usage.PreviousName("a", prev)
-	want := map[string]string{"a@r1": "uuid-1", "a@r2": "uuid-2", pn + "@r1": "old-1"}
+	pn := usage.PreviousListenerName("a", prev.ListenerUsers[0])
+	want := map[string]string{"a@r1": "uuid-1", "a@r2": "uuid-2", pn: "old-1"}
 	if got := inboundUsers(in); !maps.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 	in.SingleKey = true
-	delete(want, pn+"@r1")
+	delete(want, pn)
 	if got := inboundUsers(in); !maps.Equal(got, want) {
 		t.Fatalf("single-key: got %v, want %v", got, want)
+	}
+
+	// A previous key with listener credentials alone gives the other
+	// inbounds no user.
+	prev.UserPsk = ""
+	own := &agentv1.ManagedInbound{InboundTag: "in-2", Ingress: true, Users: []*agentv1.ManagedUser{{Name: "a", UserPsk: "cHNr", Previous: prev}}}
+	if got := inboundUsers(own); !maps.Equal(got, map[string]string{"a": "cHNr"}) {
+		t.Fatalf("another inbound: got %v", got)
 	}
 }
 

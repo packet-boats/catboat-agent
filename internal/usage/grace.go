@@ -20,10 +20,10 @@ import (
 // the Agent counts per device (usage, budgets, max_ips and device sources)
 // goes to the device, so the two users count as one.
 
-// PreviousName is the engine user that carries a device's previous key: the
-// device's name, "~" and the start of a digest of the key, so the key of a
-// later rotation is a new user. On a shared listener "@<route instance>"
-// follows. Device names are IDs and never hold "~" or "@".
+// PreviousName is the engine user that carries a device's previous key on
+// inbounds other than shared listeners: the device's name, "~" and the start
+// of a digest of the key, so the key of a later rotation is a new user.
+// Device names are IDs and never hold "~" or "@".
 func PreviousName(cred string, p *agentv1.PreviousKey) string {
 	h := sha256.New()
 	h.Write([]byte(p.UserPsk))
@@ -38,18 +38,20 @@ func PreviousName(cred string, p *agentv1.PreviousKey) string {
 		h.Write([]byte{0})
 		h.Write([]byte(p.InboundCredentials[t]))
 	}
-	// Listener credentials only count when there are any, so the names of
-	// the previous keys given before shared listeners stay the same.
-	ls := make([]string, 0, len(p.ListenerUsers))
-	for _, l := range p.ListenerUsers {
-		ls = append(ls, l.ListenerTag+"\x00"+l.RouteInstanceId+"\x00"+l.Credential)
-	}
-	sort.Strings(ls)
-	for _, l := range ls {
-		h.Write([]byte{1})
-		h.Write([]byte(l))
-	}
 	return cred + "~" + hex.EncodeToString(h.Sum(nil)[:6])
+}
+
+// PreviousListenerName is the engine user that carries a device's previous
+// credential for one route on a shared listener. Its digest covers that
+// route's credential alone, so a route that leaves its old credential, or
+// whose grace ends, does not touch the device's other routes.
+func PreviousListenerName(cred string, l *agentv1.ListenerUser) string {
+	h := sha256.New()
+	for _, v := range []string{l.ListenerTag, l.RouteInstanceId, l.Credential} {
+		h.Write([]byte(v))
+		h.Write([]byte{0})
+	}
+	return singbox.ListenerUserName(cred+"~"+hex.EncodeToString(h.Sum(nil)[:6]), l.RouteInstanceId)
 }
 
 // device is the device an engine user belongs to.
@@ -67,7 +69,8 @@ func keyUser(name string) string {
 	return n
 }
 
-// grace is a device's previous key at this Host.
+// grace is a device's previous key at this Host, or its previous credential
+// for one route on a shared listener.
 type grace struct {
 	Name string `json:"name"` // the engine user
 	// Since is when this Agent first had the new key. The device's
@@ -77,44 +80,98 @@ type grace struct {
 	Ended bool      `json:"ended,omitempty"`
 }
 
-// graceEnd is a grace that ended: the device's connections opened before
-// Before are still to be closed.
+// graceEnd is a grace that ended: the connections the device opened before
+// Before are still to be closed, on Route alone when it was one route's on a
+// shared listener, else on the inbounds that are not shared listeners.
 type graceEnd struct {
 	Credential string    `json:"credential"`
+	Route      string    `json:"route,omitempty"`
 	Before     time.Time `json:"before"`
 }
 
-// setPrevious records the previous key a user set gives a device, or
-// that it gives none, and ends a grace it replaces. The caller holds s.mu.
+// setPrevious records the previous key a user set gives a device, or that
+// it gives none, and ends a grace it replaces. The caller holds s.mu.
 func (s *Service) setPrevious(cred string, p *agentv1.PreviousKey, m *meta, now time.Time) {
-	old := s.st.Users[cred].Previous
-	if p == nil || p.Until == nil {
-		if old != nil && !old.Ended {
-			s.endGraceLocked(cred, old)
+	var next *grace
+	if p != nil && p.Until != nil && (p.UserPsk != "" || len(p.InboundCredentials) > 0) {
+		next = &grace{Name: PreviousName(cred, p), Until: p.Until.AsTime()}
+	}
+	m.Previous = s.nextGrace(cred, "", m.Previous, next, now)
+}
+
+// setPreviousListener is setPrevious for the routes of the shared listener
+// tag: the graces of the device's routes on other listeners stay. The caller
+// holds s.mu.
+func (s *Service) setPreviousListener(cred, tag string, p *agentv1.PreviousKey, m *meta, now time.Time) {
+	given := map[string]*grace{} // by route instance
+	if p != nil {
+		for _, l := range p.ListenerUsers {
+			until := l.Until
+			if until == nil {
+				until = p.Until
+			}
+			if l.ListenerTag == tag && until != nil && l.Credential != "" {
+				given[l.RouteInstanceId] = &grace{Name: PreviousListenerName(cred, l), Until: until.AsTime()}
+			}
 		}
-		return
 	}
-	g := &grace{Name: PreviousName(cred, p), Since: now, Until: p.Until.AsTime()}
+	routes := map[string]bool{}
+	for r := range m.Listeners[tag] {
+		routes[r] = true
+	}
+	for r := range given {
+		routes[r] = true
+	}
+	next := map[string]*grace{}
+	for r := range routes {
+		if g := s.nextGrace(cred, r, m.Listeners[tag][r], given[r], now); g != nil {
+			next[r] = g
+		}
+	}
+	// A copy: the caller's meta shares the map with the recorded one.
+	all := map[string]map[string]*grace{}
+	for t, gs := range m.Listeners {
+		if t != tag {
+			all[t] = gs
+		}
+	}
+	if len(next) > 0 {
+		all[tag] = next
+	}
+	m.Listeners = all
+}
+
+// nextGrace is the grace that follows old when a user set gives next, or
+// nil for none. A grace that is given again keeps its start and stays ended
+// if it ended. The caller holds s.mu.
+func (s *Service) nextGrace(cred, route string, old, next *grace, now time.Time) *grace {
+	if next == nil {
+		if old != nil && !old.Ended {
+			s.endGraceLocked(cred, route, old)
+		}
+		return nil
+	}
+	next.Since = now
 	switch {
-	case old != nil && old.Name == g.Name:
-		g.Since, g.Ended = old.Since, old.Ended
+	case old != nil && old.Name == next.Name:
+		next.Since, next.Ended = old.Since, old.Ended
 	case old != nil && !old.Ended:
-		s.endGraceLocked(cred, old)
+		s.endGraceLocked(cred, route, old)
 	}
-	if !g.Ended && !now.Before(g.Until) {
-		s.endGraceLocked(cred, g)
+	if !next.Ended && !now.Before(next.Until) {
+		s.endGraceLocked(cred, route, next)
 	}
-	m.Previous = g
+	return next
 }
 
 // endGraceLocked ends a grace. The previous key's user leaves the engine at
 // the next sync, which closes its connections, and the device's connections
 // opened before the rotation are closed by the next enforcement. The caller
 // holds s.mu.
-func (s *Service) endGraceLocked(cred string, g *grace) {
+func (s *Service) endGraceLocked(cred, route string, g *grace) {
 	g.Ended = true
-	s.st.Ending = append(s.st.Ending, graceEnd{Credential: cred, Before: g.Since})
-	s.Log.Info("a device's previous key no longer works at this Host", "credential", cred)
+	s.st.Ending = append(s.st.Ending, graceEnd{Credential: cred, Route: route, Before: g.Since})
+	s.Log.Info("a device's previous key no longer works at this Host", "credential", cred, "route", route)
 	s.kick()
 }
 
@@ -122,19 +179,31 @@ func (s *Service) endGraceLocked(cred string, g *grace) {
 // The caller holds s.mu.
 func (s *Service) endGraces(now time.Time) bool {
 	ended := false
-	for cred, m := range s.st.Users {
-		if g := m.Previous; g != nil && !g.Ended && !now.Before(g.Until) {
-			s.endGraceLocked(cred, g)
+	end := func(cred, route string, g *grace) {
+		if g != nil && !g.Ended && !now.Before(g.Until) {
+			s.endGraceLocked(cred, route, g)
 			ended = true
+		}
+	}
+	for cred, m := range s.st.Users {
+		end(cred, "", m.Previous)
+		for _, gs := range m.Listeners {
+			for route, g := range gs {
+				end(cred, route, g)
+			}
 		}
 	}
 	return ended
 }
 
-// previousLive says whether name is a device's previous key that still
-// works at now. The caller holds s.mu.
-func (s *Service) previousLive(name string, now time.Time) bool {
-	g := s.st.Users[device(name)].Previous
+// previousLive says whether name, an engine user on the inbound in, is a
+// device's previous key that still works at now. The caller holds s.mu.
+func (s *Service) previousLive(in singbox.ManagedInbound, name string, now time.Time) bool {
+	m := s.st.Users[device(name)]
+	g := m.Previous
+	if in.Listener() {
+		g = m.Listeners[in.InboundTag][in.Route(name)]
+	}
 	return g != nil && g.Name == name && !g.Ended && now.Before(g.Until)
 }
 
@@ -155,11 +224,11 @@ func (s *Service) closeEnded(ctx context.Context) {
 			n := 0
 			for _, in := range v.Release.ManagedInbounds {
 				if in.Ingress {
-					n += s.trk.closeBefore(ctx, v.API, in.Tags(), e.Credential, e.Before)
+					n += s.trk.closeBefore(ctx, v.API, in.Tags(), e.Credential, e.Route, e.Before)
 				}
 			}
 			if n > 0 {
-				s.Log.Info("closed connections opened with a device's previous key", "credential", e.Credential, "connections", n)
+				s.Log.Info("closed connections opened with a device's previous key", "credential", e.Credential, "route", e.Route, "connections", n)
 			}
 		}
 		return nil

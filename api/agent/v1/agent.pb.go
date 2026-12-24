@@ -2876,8 +2876,12 @@ type ListenerUser struct {
 	ListenerTag     string                 `protobuf:"bytes,1,opt,name=listener_tag,json=listenerTag,proto3" json:"listener_tag,omitempty"`               // the shared listener's inbound tag
 	RouteInstanceId string                 `protobuf:"bytes,2,opt,name=route_instance_id,json=routeInstanceId,proto3" json:"route_instance_id,omitempty"` // one of the listener's listener_routes
 	Credential      string                 `protobuf:"bytes,3,opt,name=credential,proto3" json:"credential,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// until is read in PreviousKey.listener_users only: when the route's old
+	// credential stops working. Unset, PreviousKey.until counts. Routes can
+	// leave an imported credential at different times, so each has its own.
+	Until         *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=until,proto3" json:"until,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListenerUser) Reset() {
@@ -2931,6 +2935,13 @@ func (x *ListenerUser) GetCredential() string {
 	return ""
 }
 
+func (x *ListenerUser) GetUntil() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Until
+	}
+	return nil
+}
+
 // PreviousKey is a device's key before a routine rotation. The Agent accepts
 // it next to the new key until until, by its own clock, also while it is
 // offline, and counts what it carries as the same device: usage, budgets,
@@ -2942,9 +2953,13 @@ type PreviousKey struct {
 	UserPsk            string                 `protobuf:"bytes,1,opt,name=user_psk,json=userPsk,proto3" json:"user_psk,omitempty"`                                                                                                            // as ManagedUser.user_psk
 	InboundCredentials map[string]string      `protobuf:"bytes,2,rep,name=inbound_credentials,json=inboundCredentials,proto3" json:"inbound_credentials,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // as ManagedUser.inbound_credentials
 	Until              *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=until,proto3" json:"until,omitempty"`
-	ListenerUsers      []*ListenerUser        `protobuf:"bytes,4,rep,name=listener_users,json=listenerUsers,proto3" json:"listener_users,omitempty"` // as ManagedUser.listener_users; not on single_key listeners
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// listener_users are the old credentials on shared listeners, one per
+	// route, as ManagedUser.listener_users; not on single_key listeners. Each
+	// has a grace of its own: a listener's users in a user set say which of
+	// its routes still have one. A previous key may carry only these.
+	ListenerUsers []*ListenerUser `protobuf:"bytes,4,rep,name=listener_users,json=listenerUsers,proto3" json:"listener_users,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PreviousKey) Reset() {
@@ -7389,13 +7404,14 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x0elistener_users\x18\b \x03(\v2\x1e.catboat.agent.v1.ListenerUserR\rlistenerUsers\x1aE\n" +
 	"\x17InboundCredentialsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"}\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xaf\x01\n" +
 	"\fListenerUser\x12!\n" +
 	"\flistener_tag\x18\x01 \x01(\tR\vlistenerTag\x12*\n" +
 	"\x11route_instance_id\x18\x02 \x01(\tR\x0frouteInstanceId\x12\x1e\n" +
 	"\n" +
 	"credential\x18\x03 \x01(\tR\n" +
-	"credential\"\xd0\x02\n" +
+	"credential\x120\n" +
+	"\x05until\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x05until\"\xd0\x02\n" +
 	"\vPreviousKey\x12\x19\n" +
 	"\buser_psk\x18\x01 \x01(\tR\auserPsk\x12f\n" +
 	"\x13inbound_credentials\x18\x02 \x03(\v25.catboat.agent.v1.PreviousKey.InboundCredentialsEntryR\x12inboundCredentials\x120\n" +
@@ -7971,65 +7987,66 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	85,  // 64: catboat.agent.v1.ManagedUser.inbound_credentials:type_name -> catboat.agent.v1.ManagedUser.InboundCredentialsEntry
 	30,  // 65: catboat.agent.v1.ManagedUser.previous:type_name -> catboat.agent.v1.PreviousKey
 	29,  // 66: catboat.agent.v1.ManagedUser.listener_users:type_name -> catboat.agent.v1.ListenerUser
-	86,  // 67: catboat.agent.v1.PreviousKey.inbound_credentials:type_name -> catboat.agent.v1.PreviousKey.InboundCredentialsEntry
-	90,  // 68: catboat.agent.v1.PreviousKey.until:type_name -> google.protobuf.Timestamp
-	29,  // 69: catboat.agent.v1.PreviousKey.listener_users:type_name -> catboat.agent.v1.ListenerUser
-	27,  // 70: catboat.agent.v1.UsersSync.inbounds:type_name -> catboat.agent.v1.ManagedInbound
-	38,  // 71: catboat.agent.v1.QuotaBudgetUpdate.budgets:type_name -> catboat.agent.v1.QuotaBudget
-	90,  // 72: catboat.agent.v1.QuotaBudget.valid_from:type_name -> google.protobuf.Timestamp
-	90,  // 73: catboat.agent.v1.QuotaBudget.valid_until:type_name -> google.protobuf.Timestamp
-	87,  // 74: catboat.agent.v1.QuotaBudget.charge_factor_milli:type_name -> catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
-	38,  // 75: catboat.agent.v1.QuotaBudget.next_period:type_name -> catboat.agent.v1.QuotaBudget
-	3,   // 76: catboat.agent.v1.CredentialChange.action:type_name -> catboat.agent.v1.CredentialChange.Action
-	88,  // 77: catboat.agent.v1.CredentialChange.inbound_credentials:type_name -> catboat.agent.v1.CredentialChange.InboundCredentialsEntry
-	29,  // 78: catboat.agent.v1.CredentialChange.listener_users:type_name -> catboat.agent.v1.ListenerUser
-	44,  // 79: catboat.agent.v1.ProbeConfig.nodes:type_name -> catboat.agent.v1.NodeProbe
-	45,  // 80: catboat.agent.v1.ProbeConfig.reality_targets:type_name -> catboat.agent.v1.RealityTargetProbe
-	43,  // 81: catboat.agent.v1.ProbeConfig.host:type_name -> catboat.agent.v1.HostProbe
-	48,  // 82: catboat.agent.v1.ProbeConfig.latency:type_name -> catboat.agent.v1.LatencyProbe
-	42,  // 83: catboat.agent.v1.ProbeConfig.ports:type_name -> catboat.agent.v1.PortProbe
-	49,  // 84: catboat.agent.v1.LatencyProbe.targets:type_name -> catboat.agent.v1.LatencyTarget
-	2,   // 85: catboat.agent.v1.LatencyResult.result:type_name -> catboat.agent.v1.Result
-	90,  // 86: catboat.agent.v1.LatencyResult.checked_at:type_name -> google.protobuf.Timestamp
-	52,  // 87: catboat.agent.v1.RouteHealth.hops:type_name -> catboat.agent.v1.HopCheck
-	53,  // 88: catboat.agent.v1.RouteHealth.paths:type_name -> catboat.agent.v1.PathProbe
-	55,  // 89: catboat.agent.v1.RouteHealthReport.results:type_name -> catboat.agent.v1.RouteCheckResult
-	2,   // 90: catboat.agent.v1.RouteCheckResult.result:type_name -> catboat.agent.v1.Result
-	90,  // 91: catboat.agent.v1.RouteCheckResult.checked_at:type_name -> google.protobuf.Timestamp
-	89,  // 92: catboat.agent.v1.PolicySnapshot.charge_factor_milli:type_name -> catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
-	4,   // 93: catboat.agent.v1.AgentUpgradeEvent.stage:type_name -> catboat.agent.v1.AgentUpgradeEvent.Stage
-	2,   // 94: catboat.agent.v1.CertificateKeyReady.result:type_name -> catboat.agent.v1.Result
-	90,  // 95: catboat.agent.v1.InstallCertificate.not_after:type_name -> google.protobuf.Timestamp
-	67,  // 96: catboat.agent.v1.ServedCertificates.items:type_name -> catboat.agent.v1.ServedCertificate
-	90,  // 97: catboat.agent.v1.ServedCertificate.not_after:type_name -> google.protobuf.Timestamp
-	72,  // 98: catboat.agent.v1.UsageSnapshotBatch.snapshots:type_name -> catboat.agent.v1.UsageSnapshot
-	73,  // 99: catboat.agent.v1.UsageSnapshot.source:type_name -> catboat.agent.v1.UsageSource
-	90,  // 100: catboat.agent.v1.UsageSnapshot.interval_end:type_name -> google.protobuf.Timestamp
-	90,  // 101: catboat.agent.v1.UsageSource.started_at:type_name -> google.protobuf.Timestamp
-	76,  // 102: catboat.agent.v1.AgentAuditBatch.events:type_name -> catboat.agent.v1.AgentAuditEvent
-	90,  // 103: catboat.agent.v1.AgentAuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	79,  // 104: catboat.agent.v1.DeviceSourceBatch.hours:type_name -> catboat.agent.v1.DeviceSourceHour
-	90,  // 105: catboat.agent.v1.DeviceSourceHour.hour:type_name -> google.protobuf.Timestamp
-	2,   // 106: catboat.agent.v1.Decommissioned.result:type_name -> catboat.agent.v1.Result
-	5,   // 107: catboat.agent.v1.Enrollment.Enroll:input_type -> catboat.agent.v1.EnrollRequest
-	10,  // 108: catboat.agent.v1.AgentControl.Connect:input_type -> catboat.agent.v1.AgentEnvelope
-	69,  // 109: catboat.agent.v1.AgentControl.FetchArtifact:input_type -> catboat.agent.v1.FetchArtifactRequest
-	7,   // 110: catboat.agent.v1.AgentControl.RenewCertificate:input_type -> catboat.agent.v1.RenewCertificateRequest
-	71,  // 111: catboat.agent.v1.AgentControl.ReportUsage:input_type -> catboat.agent.v1.UsageSnapshotBatch
-	75,  // 112: catboat.agent.v1.AgentControl.ReportAudit:input_type -> catboat.agent.v1.AgentAuditBatch
-	78,  // 113: catboat.agent.v1.AgentControl.ReportDeviceSources:input_type -> catboat.agent.v1.DeviceSourceBatch
-	6,   // 114: catboat.agent.v1.Enrollment.Enroll:output_type -> catboat.agent.v1.EnrollResponse
-	11,  // 115: catboat.agent.v1.AgentControl.Connect:output_type -> catboat.agent.v1.ControllerEnvelope
-	70,  // 116: catboat.agent.v1.AgentControl.FetchArtifact:output_type -> catboat.agent.v1.ArtifactChunk
-	8,   // 117: catboat.agent.v1.AgentControl.RenewCertificate:output_type -> catboat.agent.v1.RenewCertificateResponse
-	74,  // 118: catboat.agent.v1.AgentControl.ReportUsage:output_type -> catboat.agent.v1.UsageAck
-	77,  // 119: catboat.agent.v1.AgentControl.ReportAudit:output_type -> catboat.agent.v1.AuditAck
-	80,  // 120: catboat.agent.v1.AgentControl.ReportDeviceSources:output_type -> catboat.agent.v1.DeviceSourceAck
-	114, // [114:121] is the sub-list for method output_type
-	107, // [107:114] is the sub-list for method input_type
-	107, // [107:107] is the sub-list for extension type_name
-	107, // [107:107] is the sub-list for extension extendee
-	0,   // [0:107] is the sub-list for field type_name
+	90,  // 67: catboat.agent.v1.ListenerUser.until:type_name -> google.protobuf.Timestamp
+	86,  // 68: catboat.agent.v1.PreviousKey.inbound_credentials:type_name -> catboat.agent.v1.PreviousKey.InboundCredentialsEntry
+	90,  // 69: catboat.agent.v1.PreviousKey.until:type_name -> google.protobuf.Timestamp
+	29,  // 70: catboat.agent.v1.PreviousKey.listener_users:type_name -> catboat.agent.v1.ListenerUser
+	27,  // 71: catboat.agent.v1.UsersSync.inbounds:type_name -> catboat.agent.v1.ManagedInbound
+	38,  // 72: catboat.agent.v1.QuotaBudgetUpdate.budgets:type_name -> catboat.agent.v1.QuotaBudget
+	90,  // 73: catboat.agent.v1.QuotaBudget.valid_from:type_name -> google.protobuf.Timestamp
+	90,  // 74: catboat.agent.v1.QuotaBudget.valid_until:type_name -> google.protobuf.Timestamp
+	87,  // 75: catboat.agent.v1.QuotaBudget.charge_factor_milli:type_name -> catboat.agent.v1.QuotaBudget.ChargeFactorMilliEntry
+	38,  // 76: catboat.agent.v1.QuotaBudget.next_period:type_name -> catboat.agent.v1.QuotaBudget
+	3,   // 77: catboat.agent.v1.CredentialChange.action:type_name -> catboat.agent.v1.CredentialChange.Action
+	88,  // 78: catboat.agent.v1.CredentialChange.inbound_credentials:type_name -> catboat.agent.v1.CredentialChange.InboundCredentialsEntry
+	29,  // 79: catboat.agent.v1.CredentialChange.listener_users:type_name -> catboat.agent.v1.ListenerUser
+	44,  // 80: catboat.agent.v1.ProbeConfig.nodes:type_name -> catboat.agent.v1.NodeProbe
+	45,  // 81: catboat.agent.v1.ProbeConfig.reality_targets:type_name -> catboat.agent.v1.RealityTargetProbe
+	43,  // 82: catboat.agent.v1.ProbeConfig.host:type_name -> catboat.agent.v1.HostProbe
+	48,  // 83: catboat.agent.v1.ProbeConfig.latency:type_name -> catboat.agent.v1.LatencyProbe
+	42,  // 84: catboat.agent.v1.ProbeConfig.ports:type_name -> catboat.agent.v1.PortProbe
+	49,  // 85: catboat.agent.v1.LatencyProbe.targets:type_name -> catboat.agent.v1.LatencyTarget
+	2,   // 86: catboat.agent.v1.LatencyResult.result:type_name -> catboat.agent.v1.Result
+	90,  // 87: catboat.agent.v1.LatencyResult.checked_at:type_name -> google.protobuf.Timestamp
+	52,  // 88: catboat.agent.v1.RouteHealth.hops:type_name -> catboat.agent.v1.HopCheck
+	53,  // 89: catboat.agent.v1.RouteHealth.paths:type_name -> catboat.agent.v1.PathProbe
+	55,  // 90: catboat.agent.v1.RouteHealthReport.results:type_name -> catboat.agent.v1.RouteCheckResult
+	2,   // 91: catboat.agent.v1.RouteCheckResult.result:type_name -> catboat.agent.v1.Result
+	90,  // 92: catboat.agent.v1.RouteCheckResult.checked_at:type_name -> google.protobuf.Timestamp
+	89,  // 93: catboat.agent.v1.PolicySnapshot.charge_factor_milli:type_name -> catboat.agent.v1.PolicySnapshot.ChargeFactorMilliEntry
+	4,   // 94: catboat.agent.v1.AgentUpgradeEvent.stage:type_name -> catboat.agent.v1.AgentUpgradeEvent.Stage
+	2,   // 95: catboat.agent.v1.CertificateKeyReady.result:type_name -> catboat.agent.v1.Result
+	90,  // 96: catboat.agent.v1.InstallCertificate.not_after:type_name -> google.protobuf.Timestamp
+	67,  // 97: catboat.agent.v1.ServedCertificates.items:type_name -> catboat.agent.v1.ServedCertificate
+	90,  // 98: catboat.agent.v1.ServedCertificate.not_after:type_name -> google.protobuf.Timestamp
+	72,  // 99: catboat.agent.v1.UsageSnapshotBatch.snapshots:type_name -> catboat.agent.v1.UsageSnapshot
+	73,  // 100: catboat.agent.v1.UsageSnapshot.source:type_name -> catboat.agent.v1.UsageSource
+	90,  // 101: catboat.agent.v1.UsageSnapshot.interval_end:type_name -> google.protobuf.Timestamp
+	90,  // 102: catboat.agent.v1.UsageSource.started_at:type_name -> google.protobuf.Timestamp
+	76,  // 103: catboat.agent.v1.AgentAuditBatch.events:type_name -> catboat.agent.v1.AgentAuditEvent
+	90,  // 104: catboat.agent.v1.AgentAuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	79,  // 105: catboat.agent.v1.DeviceSourceBatch.hours:type_name -> catboat.agent.v1.DeviceSourceHour
+	90,  // 106: catboat.agent.v1.DeviceSourceHour.hour:type_name -> google.protobuf.Timestamp
+	2,   // 107: catboat.agent.v1.Decommissioned.result:type_name -> catboat.agent.v1.Result
+	5,   // 108: catboat.agent.v1.Enrollment.Enroll:input_type -> catboat.agent.v1.EnrollRequest
+	10,  // 109: catboat.agent.v1.AgentControl.Connect:input_type -> catboat.agent.v1.AgentEnvelope
+	69,  // 110: catboat.agent.v1.AgentControl.FetchArtifact:input_type -> catboat.agent.v1.FetchArtifactRequest
+	7,   // 111: catboat.agent.v1.AgentControl.RenewCertificate:input_type -> catboat.agent.v1.RenewCertificateRequest
+	71,  // 112: catboat.agent.v1.AgentControl.ReportUsage:input_type -> catboat.agent.v1.UsageSnapshotBatch
+	75,  // 113: catboat.agent.v1.AgentControl.ReportAudit:input_type -> catboat.agent.v1.AgentAuditBatch
+	78,  // 114: catboat.agent.v1.AgentControl.ReportDeviceSources:input_type -> catboat.agent.v1.DeviceSourceBatch
+	6,   // 115: catboat.agent.v1.Enrollment.Enroll:output_type -> catboat.agent.v1.EnrollResponse
+	11,  // 116: catboat.agent.v1.AgentControl.Connect:output_type -> catboat.agent.v1.ControllerEnvelope
+	70,  // 117: catboat.agent.v1.AgentControl.FetchArtifact:output_type -> catboat.agent.v1.ArtifactChunk
+	8,   // 118: catboat.agent.v1.AgentControl.RenewCertificate:output_type -> catboat.agent.v1.RenewCertificateResponse
+	74,  // 119: catboat.agent.v1.AgentControl.ReportUsage:output_type -> catboat.agent.v1.UsageAck
+	77,  // 120: catboat.agent.v1.AgentControl.ReportAudit:output_type -> catboat.agent.v1.AuditAck
+	80,  // 121: catboat.agent.v1.AgentControl.ReportDeviceSources:output_type -> catboat.agent.v1.DeviceSourceAck
+	115, // [115:122] is the sub-list for method output_type
+	108, // [108:115] is the sub-list for method input_type
+	108, // [108:108] is the sub-list for extension type_name
+	108, // [108:108] is the sub-list for extension extendee
+	0,   // [0:108] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
