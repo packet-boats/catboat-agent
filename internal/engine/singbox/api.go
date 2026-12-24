@@ -99,9 +99,14 @@ func (s SSM) Add(ctx context.Context, name, psk, routeTag string) error {
 }
 
 // Update changes a user's key, and its route tag unless routeTag is empty.
-// The counters are kept (per the sing-box source; not yet tested).
+// The counters are kept.
 func (s SSM) Update(ctx context.Context, name, psk, routeTag string) error {
 	return s.do(ctx, http.MethodPut, "/users/"+name, SSMUser{Username: name, UPSK: psk, RouteTag: routeTag}, nil)
+}
+
+// Untag changes a user's key and takes its route tag away.
+func (s SSM) Untag(ctx context.Context, name, psk string) error {
+	return s.do(ctx, http.MethodPut, "/users/"+name, map[string]string{"uPSK": psk, "routeTag": ""}, nil)
 }
 
 func (s SSM) Delete(ctx context.Context, name string) error {

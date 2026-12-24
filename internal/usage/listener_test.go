@@ -101,10 +101,10 @@ func TestListenerGraces(t *testing.T) {
 	n1, n2, n3 := PreviousListenerName("dev", p1), PreviousListenerName("dev", p2), PreviousListenerName("dev", p3)
 	check := func(when string, want1, want2 []string) {
 		t.Helper()
-		if got := names(s.Effective(listener, map[string]string{"dev@r1": "a", "dev@r2": "b", n1: "old-r1", n2: "old-r2"})); !slices.Equal(got, want1) {
+		if got := names(allowed(s, listener, map[string]string{"dev@r1": "a", "dev@r2": "b", n1: "old-r1", n2: "old-r2"})); !slices.Equal(got, want1) {
 			t.Fatalf("%s: listener-1 has %v, want %v", when, got, want1)
 		}
-		if got := names(s.Effective(second, map[string]string{"dev@r3": "c", n3: "old-r3"})); !slices.Equal(got, want2) {
+		if got := names(allowed(s, second, map[string]string{"dev@r3": "c", n3: "old-r3"})); !slices.Equal(got, want2) {
 			t.Fatalf("%s: listener-2 has %v, want %v", when, got, want2)
 		}
 	}
@@ -126,7 +126,7 @@ func TestListenerGraces(t *testing.T) {
 	if err := s2.Open(&fakeEngine{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := names(s2.Effective(second, map[string]string{"dev@r3": "c", n3: "old-r3"})); !slices.Equal(got, sorted("dev@r3", n3)) {
+	if got := names(allowed(s2, second, map[string]string{"dev@r3": "c", n3: "old-r3"})); !slices.Equal(got, sorted("dev@r3", n3)) {
 		t.Fatalf("after a restart %v", got)
 	}
 
@@ -224,7 +224,7 @@ func TestListenerUsers(t *testing.T) {
 	s.SetUsers([]*agentv1.ManagedInbound{{InboundTag: "listener-1", Ingress: true, ListenerRoutes: listener.Routes,
 		Users: []*agentv1.ManagedUser{{Name: "dev", Previous: prev}, {Name: "other"}}}})
 	all := map[string]string{"dev@r1": "n1", p1: "o1", p2: "o2", "other@r2": "x"}
-	if got := names(s.Effective(listener, all)); !slices.Equal(got, []string{"dev@r1", p1, "other@r2"}) {
+	if got := names(allowed(s, listener, all)); !slices.Equal(got, []string{"dev@r1", p1, "other@r2"}) {
 		t.Fatalf("effective users %v", got)
 	}
 

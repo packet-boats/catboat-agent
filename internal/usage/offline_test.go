@@ -44,9 +44,25 @@ func TestOfflineFailClosed(t *testing.T) {
 	if s.blocked["dev"] != offlineReason || !s.st.FailClosed || e.resyncs == 0 {
 		t.Fatalf("not fail-closed: %v %v", s.blocked, s.st.FailClosed)
 	}
-	if got := s.Effective(ingress, map[string]string{"dev": "k"}); len(got) != 0 {
-		t.Fatalf("still admitted: %v", got)
+	users := map[string]string{"dev": "k", "dev~stale": "gone"}
+	if got, held := s.Effective(ingress, users); len(got) != 0 || len(held) != 1 || held["dev"] != "k" {
+		t.Fatalf("admitted %v, held %v", got, held)
 	}
+
+	// Its own end still ends it, connections included.
+	s.mu.Lock()
+	m, past := s.st.Users["dev"], time.Now().Add(-time.Minute)
+	m.ExpiresAt = &past
+	s.st.Users["dev"] = m
+	s.mu.Unlock()
+	s.enforce(ctx)
+	if got, held := s.Effective(ingress, users); len(got)+len(held) != 0 {
+		t.Fatalf("expired while offline: admitted %v, held %v", got, held)
+	}
+	s.mu.Lock()
+	m.ExpiresAt = nil
+	s.st.Users["dev"] = m
+	s.mu.Unlock()
 
 	s.Contact(ctx)
 	if _, b := s.blocked["dev"]; b || s.st.FailClosed {

@@ -485,18 +485,19 @@ func (s *Service) OpenConnections() int { return s.trk.open() }
 
 // --- driver hooks ---
 
-// Effective implements singbox.Hooks.
-func (s *Service) Effective(in singbox.ManagedInbound, users map[string]string) map[string]string {
+// Effective implements singbox.Hooks. Only fail-closed holds users.
+func (s *Service) Effective(in singbox.ManagedInbound, users map[string]string) (allowed, held map[string]string) {
 	if !in.Ingress {
-		return users
+		return users, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := clock.Now()
-	out := make(map[string]string, len(users))
+	allowed, held = make(map[string]string, len(users)), map[string]string{}
 	for name, psk := range users {
 		d := device(name)
-		if _, b := s.blocked[d]; b {
+		reason, blocked := s.blocked[d]
+		if blocked && reason != offlineReason {
 			continue
 		}
 		if k := keyUser(name); d != k {
@@ -507,9 +508,13 @@ func (s *Service) Effective(in singbox.ManagedInbound, users map[string]string) 
 				continue
 			}
 		}
-		out[name] = psk
+		if blocked {
+			held[name] = psk
+		} else {
+			allowed[name] = psk
+		}
 	}
-	return out
+	return allowed, held
 }
 
 // BeforeAdd implements singbox.Hooks: a new generation, persisted before the
@@ -536,7 +541,8 @@ func (s *Service) BeforeRemove(ctx context.Context, v singbox.View, in singbox.M
 }
 
 // AfterRemove implements singbox.Hooks: close what the delete left open.
-// Fail-closed keeps existing connections, so they stay.
+// Fail-closed keeps existing connections, so they stay (only an engine
+// without route tags has its users deleted then).
 func (s *Service) AfterRemove(ctx context.Context, v singbox.View, in singbox.ManagedInbound, name string) {
 	if !in.Ingress || !v.HasAPI {
 		return

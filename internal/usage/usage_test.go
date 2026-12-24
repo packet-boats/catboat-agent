@@ -37,6 +37,12 @@ func newService(t *testing.T) (*Service, *fakeEngine) {
 	return s, e
 }
 
+// allowed is who may connect now.
+func allowed(s *Service, in singbox.ManagedInbound, users map[string]string) map[string]string {
+	a, _ := s.Effective(in, users)
+	return a
+}
+
 var ingress = singbox.ManagedInbound{InboundTag: "in-1", RouteInstanceID: "r1", Ingress: true}
 
 func TestGenerations(t *testing.T) {
@@ -123,7 +129,7 @@ func TestBudgets(t *testing.T) {
 		t.Fatalf("status: %v", st)
 	}
 	users := map[string]string{"dev": "k1", "other": "k2", "free": "k3"}
-	eff := s.Effective(ingress, users)
+	eff := allowed(s, ingress, users)
 	if _, ok := eff["other"]; ok {
 		t.Fatal("a device whose slice expired is still served")
 	}
@@ -136,12 +142,12 @@ func TestBudgets(t *testing.T) {
 	// The server's base counts: 400 used, 600 left; 600 more blocks.
 	s.eventBytes("dev", "r1", 599, now, now)
 	s.enforce(ctx)
-	if _, ok := s.Effective(ingress, users)["dev"]; !ok {
+	if _, ok := allowed(s, ingress, users)["dev"]; !ok {
 		t.Fatal("blocked too early")
 	}
 	s.eventBytes("dev", "r1", 1, now, now)
 	s.enforce(ctx)
-	if _, ok := s.Effective(ingress, users)["dev"]; ok {
+	if _, ok := allowed(s, ingress, users)["dev"]; ok {
 		t.Fatal("not blocked at the ceiling")
 	}
 	if e.resyncs == 0 {
@@ -157,7 +163,7 @@ func TestBudgets(t *testing.T) {
 	// Expiry is enforced locally too.
 	past := timestamppb.New(now.Add(-time.Second))
 	s.SetUsers([]*agentv1.ManagedInbound{{Users: []*agentv1.ManagedUser{{Name: "free", ExpiresAt: past}}}})
-	if _, ok := s.Effective(ingress, users)["free"]; ok {
+	if _, ok := allowed(s, ingress, users)["free"]; ok {
 		t.Fatal("an expired device is still served")
 	}
 }

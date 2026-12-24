@@ -89,9 +89,11 @@ func (in ManagedInbound) Tags() []string {
 // calls them while it holds the SSM lock, so they must not call WithSSM or
 // Resync.
 type Hooks interface {
-	// Effective narrows the users the control plane wants on an inbound to
-	// those the Agent's local policy allows now (expiry, budget slices).
-	Effective(in ManagedInbound, users map[string]string) map[string]string
+	// Effective splits the users the control plane wants on an inbound by
+	// the Agent's local policy: allowed may connect; held (fail-closed) may
+	// not, but keep the connections they have. The others (expired, over
+	// their budget) are removed and their connections closed.
+	Effective(in ManagedInbound, users map[string]string) (allowed, held map[string]string)
 	// BeforeAdd runs before a user is added: the add starts a new counter
 	// generation.
 	BeforeAdd(in ManagedInbound, name string)
@@ -118,12 +120,14 @@ type View struct {
 
 type noHooks struct{}
 
-func (noHooks) Effective(_ ManagedInbound, u map[string]string) map[string]string { return u }
-func (noHooks) BeforeAdd(ManagedInbound, string)                                  {}
-func (noHooks) BeforeRemove(context.Context, View, ManagedInbound, string)        {}
-func (noHooks) AfterRemove(context.Context, View, ManagedInbound, string)         {}
-func (noHooks) BeforeStop(context.Context, View)                                  {}
-func (noHooks) Started(View)                                                      {}
+func (noHooks) Effective(_ ManagedInbound, u map[string]string) (map[string]string, map[string]string) {
+	return u, nil
+}
+func (noHooks) BeforeAdd(ManagedInbound, string)                           {}
+func (noHooks) BeforeRemove(context.Context, View, ManagedInbound, string) {}
+func (noHooks) AfterRemove(context.Context, View, ManagedInbound, string)  {}
+func (noHooks) BeforeStop(context.Context, View)                           {}
+func (noHooks) Started(View)                                               {}
 
 type PathCheck struct {
 	RouteInstanceID     string `json:"route_instance_id"`
@@ -592,7 +596,7 @@ func (d *Driver) adopt(ctx context.Context, rel *Release, pid int, users map[str
 	}
 	v := d.view()
 	for _, in := range rel.ManagedInbounds {
-		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, users[in.InboundTag])); err != nil {
+		if err := d.syncInbound(ctx, v, in, users[in.InboundTag]); err != nil {
 			return err
 		}
 	}
@@ -702,15 +706,20 @@ func (d *Driver) Resync(ctx context.Context) error {
 		users = usersOf(v.Release)
 	}
 	for _, in := range v.Release.ManagedInbounds {
-		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, users[in.InboundTag])); err != nil {
+		if err := d.syncInbound(ctx, v, in, users[in.InboundTag]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// syncInbound makes an inbound's SSM users equal to want (name -> the
-// credential SSM carries as the uPSK).
+// holdTag is the route tag of a held user. No route rule names it, so the
+// engine's last rule refuses what the user opens, new streams of an open
+// session included, while its open connections go on and are still counted.
+const holdTag = "catboat-hold"
+
+// syncInbound makes an inbound's SSM users equal to those of users (name ->
+// the credential SSM carries as the uPSK) that the local policy allows.
 // Users already present with the same key are left alone, because re-adding
 // a user resets its counters. Removal takes a final snapshot, deletes the
 // user, then closes the user's open connections. The caller holds ssmMu.
@@ -719,7 +728,9 @@ func (d *Driver) Resync(ctx context.Context) error {
 // route is not on the listener is left out: without a tag it would match no
 // route. The listener's users are removed before any is added, so a
 // single-key listener can change device.
-func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, want map[string]string) error {
+func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, users map[string]string) error {
+	h := d.hooks()
+	want, held := h.Effective(in, users)
 	ssm := in.ssm()
 	have, err := ssm.Users(ctx)
 	if err != nil {
@@ -736,12 +747,15 @@ func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, wan
 		t, ok := in.Routes[in.Route(name)]
 		return t, ok && t != ""
 	}
-	h := d.hooks()
+	holding := d.hold(ctx, in, held, present)
 	for name := range present {
 		if _, ok := want[name]; ok {
 			if _, routed := tag(name); routed {
 				continue
 			}
+		}
+		if holding[name] {
+			continue
 		}
 		h.BeforeRemove(ctx, v, in, name)
 		if err := ssm.Delete(ctx, name); err != nil {
@@ -763,6 +777,10 @@ func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, wan
 			if err := ssm.Add(ctx, name, psk, rt); err != nil {
 				return err
 			}
+		case cur.RouteTag != "" && rt == "":
+			if err := ssm.Untag(ctx, name, psk); err != nil {
+				return err
+			}
 		case cur.UPSK != "" && cur.UPSK != psk, cur.RouteTag != rt:
 			if err := ssm.Update(ctx, name, psk, rt); err != nil {
 				return err
@@ -774,6 +792,44 @@ func (d *Driver) syncInbound(ctx context.Context, v View, in ManagedInbound, wan
 		d.logger().Warn("left out users whose route is not on the shared listener", "inbound", in.InboundTag, "users", unrouted)
 	}
 	return nil
+}
+
+// hold gives the held users that are present the hold tag, and returns those
+// that have it. A held user that is not present is not added. An engine
+// without route tags (before Chantey 1.14.10-chantey.2) ignores the tag; its
+// held users are not in the result, so they are deleted, which leaves their
+// connections open there. The caller holds ssmMu.
+func (d *Driver) hold(ctx context.Context, in ManagedInbound, held map[string]string, present map[string]SSMUser) map[string]bool {
+	holding := map[string]bool{}
+	ssm, tagged := in.ssm(), false
+	for name, psk := range held {
+		cur, ok := present[name]
+		switch {
+		case !ok:
+		case cur.RouteTag == holdTag:
+			holding[name] = true
+		default:
+			if err := ssm.Update(ctx, name, psk, holdTag); err != nil {
+				d.logger().Warn("could not hold a user; removing it", "user", name, "inbound", in.InboundTag, "err", err)
+				continue
+			}
+			tagged = true
+		}
+	}
+	if !tagged {
+		return holding
+	}
+	have, err := ssm.Users(ctx)
+	if err != nil {
+		d.logger().Warn("could not check the held users; removing them", "inbound", in.InboundTag, "err", err)
+		return holding
+	}
+	for _, u := range have {
+		if _, ok := held[u.Username]; ok && u.RouteTag == holdTag {
+			holding[u.Username] = true
+		}
+	}
+	return holding
 }
 
 // LKGRevision returns the revision of last-known-good, or 0.
@@ -868,7 +924,7 @@ func (d *Driver) SetUser(ctx context.Context, c UserChange) error {
 		if !changed {
 			continue
 		}
-		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, set)); err != nil {
+		if err := d.syncInbound(ctx, v, in, set); err != nil {
 			return err
 		}
 	}
@@ -897,7 +953,7 @@ func (d *Driver) SyncUsers(ctx context.Context, want map[string]map[string]strin
 			}
 			found = true
 			users[tag] = set
-			if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, set)); err != nil {
+			if err := d.syncInbound(ctx, v, in, set); err != nil {
 				return err
 			}
 		}
@@ -998,7 +1054,7 @@ func (d *Driver) restartLocked(ctx context.Context, rel *Release, users map[stri
 	}
 	v := d.view()
 	for _, in := range rel.ManagedInbounds {
-		if err := d.syncInbound(ctx, v, in, d.hooks().Effective(in, users[in.InboundTag])); err != nil {
+		if err := d.syncInbound(ctx, v, in, users[in.InboundTag]); err != nil {
 			return fail(fmt.Errorf("re-add users on %s: %w", in.InboundTag, err))
 		}
 	}

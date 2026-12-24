@@ -75,16 +75,16 @@ func TestPreviousKey(t *testing.T) {
 	pn := PreviousName("dev", prev)
 	s.SetUsers(usersWith(prev))
 	all := map[string]string{"dev": "new", pn: "old", "other": "x"}
-	if got := names(s.Effective(ingress, all)); !slices.Equal(got, []string{"dev", pn, "other"}) {
+	if got := names(allowed(s, ingress, all)); !slices.Equal(got, []string{"dev", pn, "other"}) {
 		t.Fatalf("effective users %v", got)
 	}
 	// Without the device's own key, the previous one doesn't work either.
-	if got := names(s.Effective(ingress, map[string]string{pn: "old", "other": "x"})); !slices.Equal(got, []string{"other"}) {
+	if got := names(allowed(s, ingress, map[string]string{pn: "old", "other": "x"})); !slices.Equal(got, []string{"other"}) {
 		t.Fatalf("effective users without the device %v", got)
 	}
 	// A stale previous key the Agent wasn't given doesn't work.
 	stale := PreviousName("dev", &agentv1.PreviousKey{UserPsk: "older"})
-	if got := names(s.Effective(ingress, map[string]string{"dev": "new", stale: "older"})); !slices.Equal(got, []string{"dev"}) {
+	if got := names(allowed(s, ingress, map[string]string{"dev": "new", stale: "older"})); !slices.Equal(got, []string{"dev"}) {
 		t.Fatalf("effective users with a stale key %v", got)
 	}
 
@@ -127,7 +127,7 @@ func TestPreviousKey(t *testing.T) {
 	// job when it leaves.
 	ended := &agentv1.PreviousKey{UserPsk: "old", Until: timestamppb.New(time.Now().Add(-time.Second))}
 	s.SetUsers(usersWith(ended))
-	if got := names(s.Effective(ingress, all)); !slices.Equal(got, []string{"dev", "other"}) {
+	if got := names(allowed(s, ingress, all)); !slices.Equal(got, []string{"dev", "other"}) {
 		t.Fatalf("effective users after the grace %v", got)
 	}
 	s.enforce(ctx)
@@ -145,7 +145,7 @@ func TestPreviousKey(t *testing.T) {
 	}
 	// Once ended, a resend of the same key doesn't revive it.
 	s.SetUsers(usersWith(prev))
-	if got := names(s.Effective(ingress, all)); !slices.Equal(got, []string{"dev", "other"}) {
+	if got := names(allowed(s, ingress, all)); !slices.Equal(got, []string{"dev", "other"}) {
 		t.Fatalf("effective users after a resend %v", got)
 	}
 }
@@ -169,7 +169,7 @@ func TestPreviousKeyEnds(t *testing.T) {
 	if err := s2.Open(e2); err != nil {
 		t.Fatal(err)
 	}
-	if got := names(s2.Effective(ingress, all)); !slices.Equal(got, []string{"dev", pn}) {
+	if got := names(allowed(s2, ingress, all)); !slices.Equal(got, []string{"dev", pn}) {
 		t.Fatalf("effective users after a restart %v", got)
 	}
 	// The grace runs out.
@@ -180,7 +180,7 @@ func TestPreviousKeyEnds(t *testing.T) {
 	if e2.resyncs != 1 {
 		t.Fatalf("resynced %d times when the grace ran out", e2.resyncs)
 	}
-	if got := names(s2.Effective(ingress, all)); !slices.Equal(got, []string{"dev"}) {
+	if got := names(allowed(s2, ingress, all)); !slices.Equal(got, []string{"dev"}) {
 		t.Fatalf("effective users after the grace %v", got)
 	}
 	s2.enforce(ctx)
@@ -192,11 +192,11 @@ func TestPreviousKeyEnds(t *testing.T) {
 	next := &agentv1.PreviousKey{UserPsk: "new", Until: timestamppb.New(time.Now().Add(time.Hour))}
 	nn := PreviousName("dev", next)
 	s2.SetUsers(usersWith(next))
-	if got := names(s2.Effective(ingress, map[string]string{"dev": "newer", nn: "new"})); !slices.Equal(got, []string{"dev", nn}) {
+	if got := names(allowed(s2, ingress, map[string]string{"dev": "newer", nn: "new"})); !slices.Equal(got, []string{"dev", nn}) {
 		t.Fatalf("effective users after a second rotation %v", got)
 	}
 	s2.SetUsers(usersWith(nil))
-	if got := names(s2.Effective(ingress, map[string]string{"dev": "newer", nn: "new"})); !slices.Equal(got, []string{"dev"}) {
+	if got := names(allowed(s2, ingress, map[string]string{"dev": "newer", nn: "new"})); !slices.Equal(got, []string{"dev"}) {
 		t.Fatalf("effective users without the previous key %v", got)
 	}
 	if len(s2.st.Ending) != 1 || s2.st.Ending[0].Credential != "dev" {
@@ -213,7 +213,7 @@ func TestPreviousKeyEnds(t *testing.T) {
 	s2.mu.Lock()
 	s2.blocked = map[string]string{"dev": "quota_exhausted"}
 	s2.mu.Unlock()
-	if got := names(s2.Effective(ingress, map[string]string{"dev": "newer", nn: "new", "other": "x"})); !slices.Equal(got, []string{"other"}) {
+	if got := names(allowed(s2, ingress, map[string]string{"dev": "newer", nn: "new", "other": "x"})); !slices.Equal(got, []string{"other"}) {
 		t.Fatalf("effective users of a blocked device %v", got)
 	}
 }

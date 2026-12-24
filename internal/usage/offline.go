@@ -12,10 +12,10 @@ import (
 
 // Offline rules. By default an ingress keeps admitting new
 // connections however long the control plane is away (fail-open). A tenant
-// may choose fail-closed after N hours: the Agent then removes its devices
-// from the engine, so new connections are refused, and keeps the existing
-// ones. It opens again at the next contact. Hours count on the business
-// clock from the last heartbeat the control plane acknowledged.
+// may choose fail-closed after N hours: the Agent then holds its devices in
+// the engine, so new connections are refused, and keeps the existing ones.
+// It opens again at the next contact. Hours count on the business clock
+// from the last heartbeat the control plane acknowledged.
 
 // offlineReason is the block reason of fail-closed; its connections stay.
 const offlineReason = "offline_fail_closed"
