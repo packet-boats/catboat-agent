@@ -22,6 +22,7 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 
 ### Fixed
 
+- Usage is read every 10 seconds again after a Host's clock is set back, such as by NTP. Until the clock had caught up with where it was, or the next midnight, the Agent read a device's counters only when it blocked or removed the device, so usage reached the control plane late. Limits it already had were still enforced.
 - A device removed from a route and added again within two seconds keeps the connections it opens after it is back. The Agent closes a removed device's connections twice, the second time for those that were still logging in, and the second pass closed the new ones too.
 - When a Host is removed from Catboat, the Agent no longer logs the error "could not stop and disable the Agent's unit; do it by hand" while systemd stops and disables the unit as asked. Stopping the unit also ended the `systemctl` command the Agent had run, and the Agent took that for a failure. It now disables the unit, then asks systemd to stop it, and logs that at INFO. A real failure is still an error, with systemctl's exit status and the command to run by hand.
 

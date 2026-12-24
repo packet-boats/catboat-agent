@@ -264,12 +264,17 @@ func (s *Service) nextMidnight(now time.Time) time.Time {
 // Run polls the counters and re-evaluates the local policy until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	go s.trk.run(ctx)
-	next := clock.Now().Truncate(Interval).Add(Interval)
+	next := nextReading(clock.Now())
 	enforceTick := time.NewTicker(time.Second)
 	defer enforceTick.Stop()
 	for {
 		s.mu.Lock()
 		now := clock.Now()
+		// A clock that was set back (NTP, an operator) leaves next too far
+		// ahead: no reading may wait longer than an interval.
+		if next.Sub(now) > Interval {
+			next = nextReading(now)
+		}
 		boundary := s.nextMidnight(now.Add(-time.Millisecond))
 		s.mu.Unlock()
 		at, isBoundary := next, false
@@ -302,10 +307,15 @@ func (s *Service) Run(ctx context.Context) {
 		if !isBoundary {
 			next = next.Add(Interval)
 			if n := clock.Now(); next.Before(n) {
-				next = n.Truncate(Interval).Add(Interval)
+				next = nextReading(n)
 			}
 		}
 	}
+}
+
+// nextReading is the first multiple of Interval after now.
+func nextReading(now time.Time) time.Time {
+	return now.Truncate(Interval).Add(Interval)
 }
 
 var errEpochChanged = errors.New("engine restarted during the reading")
