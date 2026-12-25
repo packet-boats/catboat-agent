@@ -17,6 +17,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -518,23 +519,24 @@ func socksUDPPayload(b []byte) ([]byte, bool) {
 	return nil, false
 }
 
-// CountingConn counts the bytes read and written.
+// CountingConn counts the bytes read and written, which can happen at the
+// same time.
 type CountingConn struct {
 	net.Conn
-	n uint64
+	n atomic.Uint64
 }
 
 func (c *CountingConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	c.n += uint64(n)
+	c.n.Add(uint64(n))
 	return n, err
 }
 
 func (c *CountingConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	c.n += uint64(n)
+	c.n.Add(uint64(n))
 	return n, err
 }
 
 // Bytes is what was read and written so far.
-func (c *CountingConn) Bytes() uint64 { return c.n }
+func (c *CountingConn) Bytes() uint64 { return c.n.Load() }

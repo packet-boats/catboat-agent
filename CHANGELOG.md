@@ -26,6 +26,7 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 - A device's old key ends for good when its grace does. A client whose multiplexed session was open when the key changed could go on opening connections in it with the old key, because the engine user it had logged in as lived on with the new key. An engine user now keeps its key for life: the new key is a user of its own, and the user with the old key goes when the grace ends, with its connections and sessions. A key that changes without a grace ends the same way at once, and Hysteria2 clients are no longer disconnected when their key changes with a grace.
 - Usage is read every 10 seconds again after a Host's clock is set back, such as by NTP. Until the clock had caught up with where it was, or the next midnight, the Agent read a device's counters only when it blocked or removed the device, so usage reached the control plane late. Limits it already had were still enforced.
 - A device removed from a route and added again within two seconds keeps the connections it opens after it is back. The Agent closes a removed device's connections twice, the second time for those that were still logging in, and the second pass closed the new ones too.
+- The bytes a route's end-to-end check moved are counted right when it reads and writes at the same time. Now and then a few were missed in the probe traffic.
 
 ## 1.0.1
 
