@@ -1,8 +1,10 @@
 # Changelog
 
-What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) are for Packet Boats' own testing and are not published.
+What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) were for Packet Boats' own testing and were not published. From 1.1 on, test versions such as 1.1.0-alpha.1 are published as pre-releases.
 
-## Unreleased
+## 1.1.0-alpha.1
+
+The first test version of 1.1, published as a pre-release. `catboat-server` 1.1.0-alpha.1 offers it to each Host (`catboatctl hosts upgrade`). A Host that goes back to a 1.0.x control plane keeps it and its routes and usage go on, while the control plane reports `agent_newer` until `catboatctl hosts rollback-agent` puts back the Agent it ships.
 
 ### Added
 
@@ -17,7 +19,6 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 - The port check before a switch covers UDP for Shadowsocks and direct inbounds that listen on both, and keeps TCP and UDP apart, so a TCP and a UDP listener can share a port number.
 - CI and the distribution tests run against Chantey 1.14.10-chantey.3; the distribution tests also take over a real systemd service.
 - A SOCKS5 Node is probed from the Host's pinned source address when one is set, as the engine dials it and as an HTTP proxy Node already was.
-
 - Ubuntu 26.04 LTS is tested: `test/distros/run.sh`, and so the `distros` workflow, boots it with its own systemd (259) and runs the engine driver tests and the install steps there, as on the other tested systems. The Agent needed no change. On a machine that still mounts cgroup v1, `run.sh` now gives the distributions cgroup v2, which systemd 258 and later need to boot.
 
 ### Fixed
