@@ -2,6 +2,10 @@
 
 What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) are for Packet Boats' own testing and are not published.
 
+## 1.0.2
+
+It has the same code as 1.0.1. Catboat 1.0.2 ships it with Chantey 1.14.10-chantey.1.1, the engine CI now tests it with, which fixes a security problem in routes that carry UDP: the engine applied a route's rules only to the first destination of a UDP session, so a subscriber could reach private addresses of the exit Host's network and refused UDP ports in the same session.
+
 ## 1.0.1
 
 ### Fixed
