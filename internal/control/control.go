@@ -56,7 +56,7 @@ var capabilities = []string{"install_engine", "prepare", "activate", "verify", "
 	"budgets", "policy", "close", "report_usage", "report_audit", "report_device_sources", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
 	"rollback_agent", "route_health", "previous_keys", "ipv6", "issued_certificates", "clock_offset", "virtualization",
-	"remove_certificates", "http_nodes", "listener_routing", "ss2022_single_key", "unit_takeover", "port_probes"}
+	"remove_certificates", "http_nodes", "listener_routing", "ss2022_single_key", "unit_takeover", "port_probes", "node_udp"}
 
 // Capabilities are the controller messages this Agent handles, as its
 // heartbeat lists them.
@@ -1242,7 +1242,7 @@ func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1
 		var r probe.NodeResult
 		switch n.Kind {
 		case "socks":
-			r = probe.SOCKS5(ctx, n.Address, n.Username, n.Password, n.EchoUrl, a.ca)
+			r = probe.SOCKS5(ctx, n.Address, n.Username, n.Password, n.EchoUrl, a.ca, a.SourceAddress)
 		case "http":
 			r = probe.HTTPProxy(ctx, n.Address, n.Username, n.Password, n.EchoUrl, a.ca, a.SourceAddress)
 		default:
@@ -1263,6 +1263,14 @@ func (a *Agent) nodeProbes(ctx context.Context, p *agentv1.ProbeConfig) *agentv1
 		if n.Kind == "http" {
 			// CONNECT carries TCP only.
 			results = append(results, result(n.NodeId, "udp_relay", errors.New("an HTTP proxy carries TCP only"), "", now, 0))
+		}
+		if n.Kind == "socks" && r.Auth == nil && n.UdpEchoAddress != "" {
+			u := probe.UDPRelay(ctx, n.Address, n.Username, n.Password, n.UdpEchoAddress, n.UdpToken, a.SourceAddress)
+			res := result(n.NodeId, "udp_relay", u.Err, u.Value, timestamppb.Now(), 0)
+			if u.Inconclusive {
+				res.Result = agentv1.Result_RESULT_INCONCLUSIVE
+			}
+			results = append(results, res)
 		}
 		a.Log.Info("probed an external Node", "node", n.NodeId, "kind", n.Kind, "address", n.Address,
 			"tcp_connect", r.TCPConnect == nil, "auth", r.Auth == nil, "egress", r.EgressAddress)

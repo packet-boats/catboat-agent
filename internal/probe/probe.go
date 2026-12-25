@@ -38,11 +38,12 @@ type NodeResult struct {
 	Latency     time.Duration
 }
 
-// SOCKS5 probes an external SOCKS5 Node: TCP reachability, authentication and
-// the egress address the echo endpoint sees.
-func SOCKS5(ctx context.Context, addr, user, pass, echoURL string, ca *x509.Certificate) NodeResult {
+// SOCKS5 probes an external SOCKS5 Node from source, when it is set, as the
+// engine dials it: TCP reachability, authentication and the egress address
+// the echo endpoint sees.
+func SOCKS5(ctx context.Context, addr, user, pass, echoURL string, ca *x509.Certificate, source string) NodeResult {
 	var r NodeResult
-	d := net.Dialer{Timeout: 5 * time.Second}
+	d := dialerFrom(source)
 	c, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		r.TCPConnect = err
@@ -51,7 +52,7 @@ func SOCKS5(ctx context.Context, addr, user, pass, echoURL string, ca *x509.Cert
 	}
 	c.Close()
 	start := time.Now()
-	ip, err := EchoVia(ctx, addr, user, pass, echoURL, ca)
+	ip, err := echoVia(ctx, addr, user, pass, echoURL, ca, source)
 	r.Latency = time.Since(start)
 	if err != nil {
 		r.Auth = err
@@ -59,7 +60,7 @@ func SOCKS5(ctx context.Context, addr, user, pass, echoURL string, ca *x509.Cert
 		return r
 	}
 	r.EgressAddress = ip
-	again, err := EchoVia(ctx, addr, user, pass, echoURL, ca)
+	again, err := echoVia(ctx, addr, user, pass, echoURL, ca, source)
 	switch {
 	case err != nil:
 		r.FixedEgress = fmt.Errorf("second check failed: %w", err)
@@ -73,11 +74,15 @@ func SOCKS5(ctx context.Context, addr, user, pass, echoURL string, ca *x509.Cert
 // address the control plane saw. The host name is passed to the proxy
 // unresolved, so the last hop resolves it.
 func EchoVia(ctx context.Context, socksAddr, user, pass, echoURL string, ca *x509.Certificate) (string, error) {
+	return echoVia(ctx, socksAddr, user, pass, echoURL, ca, "")
+}
+
+func echoVia(ctx context.Context, socksAddr, user, pass, echoURL string, ca *x509.Certificate, source string) (string, error) {
 	var auth *proxy.Auth
 	if user != "" {
 		auth = &proxy.Auth{User: user, Password: pass}
 	}
-	dialer, err := proxy.SOCKS5("tcp", socksAddr, auth, &net.Dialer{Timeout: 5 * time.Second})
+	dialer, err := proxy.SOCKS5("tcp", socksAddr, auth, dialerFrom(source))
 	if err != nil {
 		return "", err
 	}
@@ -158,11 +163,68 @@ func EchoPath(ctx context.Context, socksAddr, user, pass, echoURL string, ca *x5
 // EchoDirect fetches the echo endpoint from this Host itself, from source
 // when it is set: whether the control plane's echo answers at all.
 func EchoDirect(ctx context.Context, echoURL string, ca *x509.Certificate, source string) (string, error) {
-	d := net.Dialer{Timeout: 5 * time.Second}
+	return fetchEcho(ctx, dialerFrom(source).DialContext, echoURL, ca)
+}
+
+// dialerFrom dials TCP from source when it is set.
+func dialerFrom(source string) *net.Dialer {
+	d := &net.Dialer{Timeout: 5 * time.Second}
 	if source != "" {
 		d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(source)}
 	}
-	return fetchEcho(ctx, d.DialContext, echoURL, ca)
+	return d
+}
+
+// UDPRelay probes whether a SOCKS5 Node relays UDP from source, when it is
+// set, as the engine uses it: a UDP association each for two datagrams to
+// the UDP echo endpoint. The endpoint's name is resolved here, to IPv4, as
+// routes resolve the names that UDP goes to before a Node. Value is the
+// address the echo saw, or both when they differ. A failure is inconclusive
+// when the echo doesn't answer this Host directly either.
+func UDPRelay(ctx context.Context, addr, user, pass, echoAddr string, token []byte, source string) Reach {
+	echo, err := net.ResolveUDPAddr("udp4", echoAddr)
+	if err != nil {
+		return Reach{Err: err, Inconclusive: true}
+	}
+	once := func() (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		a, _, err := associate(ctx, addr, user, pass, source)
+		if err != nil {
+			return "", err
+		}
+		defer a.Close()
+		ip, _, err := a.echo(ctx, echo.String(), token)
+		if err == nil && ip == "" {
+			err = errors.New("no answer came back")
+		}
+		if err != nil {
+			where := "its relay at " + a.relay.String()
+			if a.relay.IP.IsPrivate() && !net.ParseIP(hostOf(a.control.RemoteAddr())).IsPrivate() {
+				where += " (a private address, which the proxy should not hand to this Host)"
+			}
+			return "", fmt.Errorf("the proxy accepted UDP ASSOCIATE, but sending through %s failed: %s", where, Reason(err))
+		}
+		return ip, nil
+	}
+	ip, err := once()
+	if err != nil {
+		if d := UDPOutbound(ctx, echo.String(), token, source); d.Err != nil {
+			return Reach{Err: fmt.Errorf("%s; the UDP echo doesn't answer this Host directly either: %w", Reason(err), d.Err), Inconclusive: true}
+		}
+		return Reach{Err: errors.New(Reason(err))}
+	}
+	if again, err := once(); err != nil {
+		return Reach{Err: fmt.Errorf("second check failed: %s", Reason(err))}
+	} else if again != ip {
+		return Reach{Value: ip + ", " + again}
+	}
+	return Reach{Value: ip}
+}
+
+func hostOf(a net.Addr) string {
+	h, _, _ := net.SplitHostPort(a.String())
+	return h
 }
 
 // dialFunc is a proxy.ContextDialer made of a function.

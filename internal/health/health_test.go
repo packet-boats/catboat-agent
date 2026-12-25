@@ -221,6 +221,26 @@ func TestHTTPConnectHop(t *testing.T) {
 	}
 }
 
+// TestUDPEgress checks the address a UDP check expects: the UDP one when it
+// is set, else the route's.
+func TestUDPEgress(t *testing.T) {
+	for _, c := range []struct{ expect, expectUDP, code string }{
+		{"192.0.2.2", "", ""},
+		{"192.0.2.1", "", "egress_mismatch"},
+		{"192.0.2.1", "192.0.2.2", ""},
+		{"192.0.2.2", "192.0.2.3", "egress_mismatch"},
+		{"", "", ""},
+	} {
+		p := &agentv1.PathProbe{ExpectEgressAddress: c.expect, ExpectUdpEgressAddress: c.expectUDP}
+		if pr := udpResult(p, "192.0.2.2", nil); pr.code != c.code || (pr.result == agentv1.Result_RESULT_OK) != (c.code == "") || pr.observed != "192.0.2.2" {
+			t.Errorf("%+v: %+v", c, pr)
+		}
+	}
+	if pr := udpResult(&agentv1.PathProbe{}, "", &probe.Failure{Code: "udp", Err: errors.New("no answer")}); pr.result != agentv1.Result_RESULT_FAILED || pr.code != "udp" {
+		t.Errorf("no answer: %+v", pr)
+	}
+}
+
 // sentBytes adds up the probe bytes of every report sent so far.
 func (r *recorder) sentBytes() uint64 {
 	r.mu.Lock()

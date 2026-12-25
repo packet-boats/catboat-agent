@@ -563,6 +563,15 @@ message HostProbe {
 // fixed_egress (a second fetch saw the same address).
 //   kind "socks"  a SOCKS5 proxy: the greeting, the username and password
 //                 when username is set, and a CONNECT to echo_url's host.
+//                 With udp_echo_address, once the Node relays TCP, also
+//                 udp_relay: a UDP association from the Host carries a
+//                 datagram to the UDP echo endpoint, in HostProbe's format,
+//                 and its answer back, twice; value is the source address
+//                 the endpoint saw, or both as "a, b" when they differ.
+//                 RESULT_FAILED when the proxy refuses UDP ASSOCIATE or no
+//                 answer comes back, RESULT_INCONCLUSIVE when the endpoint
+//                 doesn't answer the Host directly either. Agents that list
+//                 "node_udp" do this; others leave udp_relay out.
 //   kind "http"   an HTTP proxy, from the Host's source address when one is
 //                 pinned: CONNECT to echo_url's host and port with Basic
 //                 authentication when username is set, then echo_url
@@ -580,6 +589,8 @@ message NodeProbe {
   string username = 4;
   string password = 5;
   string echo_url = 6;
+  string udp_echo_address = 7;               // host:port; empty skips udp_relay
+  bytes udp_token = 8;
 }
 
 // RealityTargetProbe asks an entry Host whether a site is fit for a VLESS +
@@ -750,7 +761,9 @@ message HopCheck {
 // nothing shows the route is down. With udp_echo_address, the Agent also
 // sends a datagram through the probe inbound (SOCKS5 UDP ASSOCIATE) to the
 // UDP echo endpoint every udp_interval_seconds, in HostProbe's format, and
-// reports it as kind "path_udp".
+// reports it as kind "path_udp". It compares the address with
+// expect_udp_egress_address when that is set, for a route whose Node sends
+// UDP from another address, else with expect_egress_address.
 message PathProbe {
   string check_id = 1;
   string route_instance_id = 2;
@@ -761,6 +774,7 @@ message PathProbe {
   string expect_egress_address = 7;          // empty: only check the route answers
   string udp_echo_address = 8;               // host:port; empty skips the UDP check
   bytes udp_token = 9;
+  string expect_udp_egress_address = 10;     // Agents that list "node_udp"
 }
 
 // RouteHealthReport carries the results of one round of checks, or the

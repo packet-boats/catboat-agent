@@ -259,7 +259,13 @@ the way the engine dials it, and records:
   endpoint answers through it.
 - `egress_address` and `fixed_egress`: the address the echo endpoint sees,
   and whether a second fetch sees the same one.
-- `udp_relay`: false for an HTTP proxy, which carries TCP only.
+- `udp_relay`: whether the proxy carries UDP. For a SOCKS5 Node the Host asks
+  for a UDP association and sends one small datagram through it to the
+  control plane's UDP echo, twice; the value is the address the echo saw,
+  which can differ from `egress_address`. It's false when the proxy refuses
+  `UDP ASSOCIATE` or nothing comes back, such as when it names a private
+  relay address, and stays unknown when the echo doesn't answer the Host
+  directly either. Always false for an HTTP proxy, which carries TCP only.
 
 A failure says why in words, never with the password: for an HTTP proxy,
 `the proxy rejected the username or password (407 Proxy Authentication
@@ -298,7 +304,9 @@ has a Host or Node replaced:
   either, the result is inconclusive rather than failed.
 - **UDP end to end**, only for routes that carry UDP, about every 5
   minutes: one datagram through the route to the control plane's UDP echo,
-  with a token the control plane issues.
+  with a token the control plane issues. The address the echo saw is compared
+  with the route's exit address, or with the address the exit Node sends UDP
+  from when that is another one.
 
 Each kind's first round starts at a random point of its interval, so Agents
 that start together spread out. The Agent counts failures and successes in

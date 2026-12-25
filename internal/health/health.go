@@ -435,17 +435,26 @@ func (r *Runner) checkPath(ctx context.Context, p *agentv1.PathProbe) pathResult
 func (r *Runner) checkUDP(ctx context.Context, p *agentv1.PathProbe) pathResult {
 	start := time.Now()
 	ip, moved, err := probe.UDPEchoVia(ctx, p.SocksAddress, p.SocksUsername, p.SocksPassword, p.UdpEchoAddress, p.UdpToken)
-	pr := pathResult{latency: time.Since(start), bytes: moved, observed: ip}
+	pr := udpResult(p, ip, err)
+	pr.latency, pr.bytes = time.Since(start), moved
+	return pr
+}
+
+// udpResult judges the address the UDP echo saw. A Node can send UDP from
+// another address than TCP, and the control plane then names it.
+func udpResult(p *agentv1.PathProbe, ip string, err error) pathResult {
+	want := p.ExpectEgressAddress
+	if p.ExpectUdpEgressAddress != "" {
+		want = p.ExpectUdpEgressAddress
+	}
 	switch {
 	case err != nil:
-		pr.result, pr.code, pr.detail = agentv1.Result_RESULT_FAILED, code(err), err.Error()
-	case p.ExpectEgressAddress != "" && ip != p.ExpectEgressAddress:
-		pr.result, pr.code = agentv1.Result_RESULT_FAILED, "egress_mismatch"
-		pr.detail = fmt.Sprintf("UDP leaves from %s, expected %s", ip, p.ExpectEgressAddress)
-	default:
-		pr.result = agentv1.Result_RESULT_OK
+		return pathResult{result: agentv1.Result_RESULT_FAILED, code: code(err), detail: err.Error(), observed: ip}
+	case want != "" && ip != want:
+		return pathResult{result: agentv1.Result_RESULT_FAILED, code: "egress_mismatch", observed: ip,
+			detail: fmt.Sprintf("UDP leaves from %s, expected %s", ip, want)}
 	}
-	return pr
+	return pathResult{result: agentv1.Result_RESULT_OK, observed: ip}
 }
 
 func code(err error) string {

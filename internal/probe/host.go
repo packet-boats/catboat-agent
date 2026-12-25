@@ -59,7 +59,7 @@ func UDPOutbound(ctx context.Context, echoAddr string, token []byte, source stri
 		if _, err := conn.Write(req); err != nil {
 			return Reach{Err: err}
 		}
-		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		conn.SetReadDeadline(time.Now().Add(udpEchoWait))
 		for {
 			n, err := conn.Read(buf)
 			var ne net.Error

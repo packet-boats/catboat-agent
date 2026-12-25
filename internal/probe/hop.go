@@ -307,38 +307,84 @@ func SOCKSHello(c net.Conn, user, pass string) error {
 func UDPEchoVia(ctx context.Context, socksAddr, user, pass, echoAddr string, token []byte) (observed string, moved uint64, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	d := net.Dialer{}
-	tcp, err := d.DialContext(ctx, "tcp", socksAddr)
+	a, moved, err := associate(ctx, socksAddr, user, pass, "")
 	if err != nil {
-		return "", 0, fail("path", err)
+		return "", moved, err
+	}
+	defer a.Close()
+	observed, sent, err := a.echo(ctx, echoAddr, token)
+	if err == nil && observed == "" {
+		err = fail("udp", fmt.Errorf("no answer from the UDP echo at %s through the route", echoAddr))
+	}
+	return observed, a.control.Bytes() + sent, err
+}
+
+// association is a SOCKS5 UDP association: it lasts as long as its control
+// connection.
+type association struct {
+	control *CountingConn
+	udp     *net.UDPConn
+	relay   *net.UDPAddr // where the proxy takes datagrams
+}
+
+func (a *association) Close() {
+	a.udp.Close()
+	a.control.Close()
+}
+
+// associate asks a SOCKS5 proxy for a UDP association, from source when it
+// is set. Like the engine, it sends datagrams to the address the proxy
+// gives, or, when that is unspecified, to the proxy's own address. On an
+// error, moved is the bytes of the control connection.
+func associate(ctx context.Context, addr, user, pass, source string) (a *association, moved uint64, err error) {
+	d := net.Dialer{}
+	var laddr *net.UDPAddr
+	if source != "" {
+		ip := net.ParseIP(source)
+		d.LocalAddr, laddr = &net.TCPAddr{IP: ip}, &net.UDPAddr{IP: ip}
+	}
+	tcp, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, 0, fail("path", err)
 	}
 	cc := &CountingConn{Conn: tcp}
-	defer cc.Close()
+	defer func() {
+		if err != nil {
+			moved = cc.Bytes()
+			cc.Close()
+		}
+	}()
 	if dl, ok := ctx.Deadline(); ok {
 		cc.SetDeadline(dl)
 	}
 	if err := SOCKSHello(cc, user, pass); err != nil {
-		return "", cc.Bytes(), err
+		return nil, 0, err
 	}
-	// UDP ASSOCIATE from any address: the probe inbound is on loopback.
+	// From any address: which one this Host uses is not known behind NAT.
 	if _, err := cc.Write([]byte{5, 3, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
-		return "", cc.Bytes(), fail("path", err)
+		return nil, 0, fail("path", err)
 	}
-	relay, err := readSOCKSReply(cc)
+	relay, err := readSOCKSReply(ctx, cc)
 	if err != nil {
-		return "", cc.Bytes(), fail("udp", err)
+		return nil, 0, fail("udp", err)
 	}
 	if relay.IP.IsUnspecified() {
 		relay.IP = tcp.RemoteAddr().(*net.TCPAddr).IP
 	}
-	uc, err := net.DialUDP("udp", nil, relay)
+	uc, err := net.DialUDP("udp", laddr, relay)
 	if err != nil {
-		return "", cc.Bytes(), fail("udp", err)
+		return nil, 0, fail("udp", err)
 	}
-	defer uc.Close()
+	return &association{control: cc, udp: uc, relay: relay}, 0, nil
+}
+
+// echo sends a datagram for the UDP echo endpoint through the association,
+// up to three times, and returns the source address the echo saw, or
+// nothing when no answer came. moved is the bytes of the datagrams.
+func (a *association) echo(ctx context.Context, echoAddr string, token []byte) (observed string, moved uint64, err error) {
 	host, portStr, err := net.SplitHostPort(echoAddr)
 	if err != nil {
-		return "", cc.Bytes(), fail("udp", err)
+		return "", 0, fail("udp", err)
 	}
 	port, _ := strconv.Atoi(portStr)
 	hdr := []byte{0, 0, 0}
@@ -356,45 +402,56 @@ func UDPEchoVia(ctx context.Context, socksAddr, user, pass, echoAddr string, tok
 	want := append([]byte(UDPEchoMagic), token...)
 	pkt := append(append([]byte{}, hdr...), req...)
 	buf := make([]byte, 2048)
-	var sent, got uint64
 	for try := 0; try < 3 && ctx.Err() == nil; try++ {
-		if _, err := uc.Write(pkt); err != nil {
-			return "", cc.Bytes() + sent, fail("udp", err)
+		if _, err := a.udp.Write(pkt); err != nil {
+			return "", moved, fail("udp", err)
 		}
-		sent += uint64(len(pkt))
-		uc.SetReadDeadline(time.Now().Add(2 * time.Second))
+		moved += uint64(len(pkt))
+		a.udp.SetReadDeadline(time.Now().Add(udpEchoWait))
 		for {
-			n, err := uc.Read(buf)
+			n, err := a.udp.Read(buf)
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
 				break
 			}
 			if err != nil {
-				return "", cc.Bytes() + sent + got, fail("udp", err)
+				return "", moved, fail("udp", err)
 			}
-			got += uint64(n)
+			moved += uint64(n)
 			payload, ok := socksUDPPayload(buf[:n])
 			if !ok || len(payload) < len(want) || string(payload[:len(want)]) != string(want) {
 				continue
 			}
 			h, _, err := net.SplitHostPort(string(payload[len(want):]))
 			if err != nil || net.ParseIP(h) == nil {
-				return "", cc.Bytes() + sent + got, fail("udp", fmt.Errorf("the UDP echo answered %q", payload[len(want):]))
+				return "", moved, fail("udp", fmt.Errorf("the UDP echo answered %q", payload[len(want):]))
 			}
-			return h, cc.Bytes() + sent + got, nil
+			return h, moved, nil
 		}
 	}
-	return "", cc.Bytes() + sent + got, fail("udp", fmt.Errorf("no answer from the UDP echo at %s through the route", echoAddr))
+	return "", moved, nil
 }
 
-// readSOCKSReply reads a SOCKS5 reply and returns its bound address.
-func readSOCKSReply(r io.Reader) (*net.UDPAddr, error) {
+// udpEchoWait is how long each try waits for the UDP echo's answer.
+var udpEchoWait = 2 * time.Second
+
+// socksReplies are the reasons a SOCKS5 server gives (RFC 1928).
+var socksReplies = map[byte]string{1: "general failure", 2: "not allowed by its rules", 3: "network unreachable",
+	4: "host unreachable", 5: "connection refused", 6: "TTL expired", 7: "command not supported", 8: "address type not supported"}
+
+// readSOCKSReply reads the reply to UDP ASSOCIATE and returns its bound
+// address.
+func readSOCKSReply(ctx context.Context, r io.Reader) (*net.UDPAddr, error) {
 	var h [4]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("no answer to UDP ASSOCIATE: %w", err)
 	}
 	if h[1] != 0 {
-		return nil, fmt.Errorf("the probe inbound refused UDP ASSOCIATE (reply %d)", h[1])
+		why := socksReplies[h[1]]
+		if why == "" {
+			why = "unknown reason"
+		}
+		return nil, fmt.Errorf("UDP ASSOCIATE refused: %s (reply %d)", why, h[1])
 	}
 	var ip net.IP
 	switch h[3] {
@@ -411,7 +468,13 @@ func readSOCKSReply(r io.Reader) (*net.UDPAddr, error) {
 		if _, err := io.ReadFull(r, name); err != nil {
 			return nil, err
 		}
-		ip = net.ParseIP(string(name))
+		if ip = net.ParseIP(string(name)); ip == nil && len(name) > 0 {
+			ips, err := net.DefaultResolver.LookupIP(ctx, "ip", string(name))
+			if err != nil {
+				return nil, fmt.Errorf("the relay address the proxy gave: %w", err)
+			}
+			ip = ips[0]
+		}
 	default:
 		return nil, fmt.Errorf("unknown address type %d", h[3])
 	}

@@ -14,6 +14,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/pem"
 	"io"
 	"log/slog"
@@ -512,6 +513,135 @@ func TestHTTPNodeProbe(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), pass) || !strings.Contains(logs.String(), "probed an external Node") {
 		t.Errorf("logs:\n%s", logs.String())
+	}
+}
+
+// socksProxy is a SOCKS5 proxy for exit and pass that carries TCP, and UDP
+// when udp is set.
+func socksProxy(t *testing.T, pass string, udp bool) string {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	serve := func(c net.Conn) {
+		defer c.Close()
+		b := make([]byte, 512)
+		c.Read(b)
+		c.Write([]byte{5, 2})
+		n, _ := c.Read(b)
+		if string(b[:n]) != "\x01\x04exit"+string(rune(len(pass)))+pass {
+			c.Write([]byte{1, 1})
+			return
+		}
+		c.Write([]byte{1, 0})
+		if n, _ = c.Read(b); n < 10 {
+			return
+		}
+		switch {
+		case b[1] == 1:
+			up, err := net.Dial("tcp", net.JoinHostPort(net.IP(b[4:8]).String(), strconv.Itoa(int(binary.BigEndian.Uint16(b[8:])))))
+			if err != nil {
+				return
+			}
+			defer up.Close()
+			c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+			go io.Copy(up, c)
+			io.Copy(c, up)
+		case b[1] == 3 && udp:
+			in, _ := net.ListenPacket("udp4", "127.0.0.1:0")
+			defer in.Close()
+			c.Write(binary.BigEndian.AppendUint16([]byte{5, 0, 0, 1, 0, 0, 0, 0}, uint16(in.LocalAddr().(*net.UDPAddr).Port)))
+			go func() {
+				q := make([]byte, 1500)
+				var client net.Addr
+				for {
+					n, from, err := in.ReadFrom(q[10:])
+					if err != nil {
+						return
+					}
+					if client == nil || from.String() == client.String() {
+						client = from
+						in.WriteTo(q[20:10+n], &net.UDPAddr{IP: net.IP(q[14:18]).To4(), Port: int(binary.BigEndian.Uint16(q[18:20]))})
+						continue
+					}
+					copy(q, []byte{0, 0, 0, 1, 127, 0, 0, 1, 0, 0})
+					in.WriteTo(q[:10+n], client)
+				}
+			}()
+			io.Copy(io.Discard, c)
+		default:
+			c.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
+		}
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c)
+		}
+	}()
+	return l.Addr().String()
+}
+
+// TestSOCKSNodeUDPProbe checks udp_relay for SOCKS5 Nodes: probed only when
+// the control plane names its UDP echo, and only when the Node relays TCP.
+func TestSOCKSNodeUDPProbe(t *testing.T) {
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		io.WriteString(w, `{"ip":"`+host+`"}`)
+	}))
+	defer echo.Close()
+	token := []byte("0123456789abcdef")
+	uc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uc.Close()
+	go func() {
+		b := make([]byte, 1500)
+		for {
+			_, from, err := uc.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			uc.WriteTo([]byte("CBU1"+string(token)+from.String()), from)
+		}
+	}()
+	if !slices.Contains(Capabilities(), "node_udp") {
+		t.Fatal("the Agent doesn't say it probes UDP through SOCKS5 Nodes")
+	}
+	const pass = "node-password"
+	a := &Agent{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	probeNode := func(addr, password, udpEcho string) map[string]*agentv1.ProbeResult {
+		reply := a.dispatch(context.Background(), &agentv1.ControllerEnvelope{OperationId: "p", Body: &agentv1.ControllerEnvelope_Probes{
+			Probes: &agentv1.ProbeConfig{Nodes: []*agentv1.NodeProbe{{NodeId: "n", Kind: "socks", Address: addr, Username: "exit", Password: password,
+				EchoUrl: echo.URL + "/v1/echo", UdpEchoAddress: udpEcho, UdpToken: token}}}}})
+		out := map[string]*agentv1.ProbeResult{}
+		for _, r := range reply.GetProbes().GetResults() {
+			out[r.Property] = r
+		}
+		return out
+	}
+	ok, failed := agentv1.Result_RESULT_OK, agentv1.Result_RESULT_FAILED
+	relays, tcpOnly := socksProxy(t, pass, true), socksProxy(t, pass, false)
+	got := probeNode(relays, pass, uc.LocalAddr().String())
+	if got["egress_address"].GetValue() != "127.0.0.1" || got["udp_relay"].GetResult() != ok || got["udp_relay"].GetValue() != "127.0.0.1" {
+		t.Errorf("a proxy that relays UDP: %v", got)
+	}
+	got = probeNode(tcpOnly, pass, uc.LocalAddr().String())
+	if got["auth"].GetResult() != ok || got["udp_relay"].GetResult() != failed ||
+		got["udp_relay"].GetErrorDetail() != "UDP ASSOCIATE refused: command not supported (reply 7)" {
+		t.Errorf("a proxy for TCP only: %v", got)
+	}
+	if got = probeNode(relays, pass, ""); got["auth"].GetResult() != ok || got["udp_relay"] != nil {
+		t.Errorf("no UDP echo named: %v", got)
+	}
+	if got = probeNode(relays, "wrong", uc.LocalAddr().String()); got["auth"].GetResult() != failed || got["udp_relay"] != nil {
+		t.Errorf("wrong password: %v", got)
 	}
 }
 

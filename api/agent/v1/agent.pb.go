@@ -3929,6 +3929,15 @@ func (x *HostProbe) GetUdpToken() []byte {
 //
 //	kind "socks"  a SOCKS5 proxy: the greeting, the username and password
 //	              when username is set, and a CONNECT to echo_url's host.
+//	              With udp_echo_address, once the Node relays TCP, also
+//	              udp_relay: a UDP association from the Host carries a
+//	              datagram to the UDP echo endpoint, in HostProbe's format,
+//	              and its answer back, twice; value is the source address
+//	              the endpoint saw, or both as "a, b" when they differ.
+//	              RESULT_FAILED when the proxy refuses UDP ASSOCIATE or no
+//	              answer comes back, RESULT_INCONCLUSIVE when the endpoint
+//	              doesn't answer the Host directly either. Agents that list
+//	              "node_udp" do this; others leave udp_relay out.
 //	kind "http"   an HTTP proxy, from the Host's source address when one is
 //	              pinned: CONNECT to echo_url's host and port with Basic
 //	              authentication when username is set, then echo_url
@@ -3941,15 +3950,17 @@ func (x *HostProbe) GetUdpToken() []byte {
 //
 // error_detail says why in words, never with the password.
 type NodeProbe struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`       // "socks" or "http"
-	Address       string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"` // host:port
-	Username      string                 `protobuf:"bytes,4,opt,name=username,proto3" json:"username,omitempty"`
-	Password      string                 `protobuf:"bytes,5,opt,name=password,proto3" json:"password,omitempty"`
-	EchoUrl       string                 `protobuf:"bytes,6,opt,name=echo_url,json=echoUrl,proto3" json:"echo_url,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	NodeId         string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	Kind           string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`       // "socks" or "http"
+	Address        string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"` // host:port
+	Username       string                 `protobuf:"bytes,4,opt,name=username,proto3" json:"username,omitempty"`
+	Password       string                 `protobuf:"bytes,5,opt,name=password,proto3" json:"password,omitempty"`
+	EchoUrl        string                 `protobuf:"bytes,6,opt,name=echo_url,json=echoUrl,proto3" json:"echo_url,omitempty"`
+	UdpEchoAddress string                 `protobuf:"bytes,7,opt,name=udp_echo_address,json=udpEchoAddress,proto3" json:"udp_echo_address,omitempty"` // host:port; empty skips udp_relay
+	UdpToken       []byte                 `protobuf:"bytes,8,opt,name=udp_token,json=udpToken,proto3" json:"udp_token,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *NodeProbe) Reset() {
@@ -4022,6 +4033,20 @@ func (x *NodeProbe) GetEchoUrl() string {
 		return x.EchoUrl
 	}
 	return ""
+}
+
+func (x *NodeProbe) GetUdpEchoAddress() string {
+	if x != nil {
+		return x.UdpEchoAddress
+	}
+	return ""
+}
+
+func (x *NodeProbe) GetUdpToken() []byte {
+	if x != nil {
+		return x.UdpToken
+	}
+	return nil
 }
 
 // RealityTargetProbe asks an entry Host whether a site is fit for a VLESS +
@@ -4823,20 +4848,23 @@ func (x *HopCheck) GetConnectTarget() string {
 // nothing shows the route is down. With udp_echo_address, the Agent also
 // sends a datagram through the probe inbound (SOCKS5 UDP ASSOCIATE) to the
 // UDP echo endpoint every udp_interval_seconds, in HostProbe's format, and
-// reports it as kind "path_udp".
+// reports it as kind "path_udp". It compares the address with
+// expect_udp_egress_address when that is set, for a route whose Node sends
+// UDP from another address, else with expect_egress_address.
 type PathProbe struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	CheckId             string                 `protobuf:"bytes,1,opt,name=check_id,json=checkId,proto3" json:"check_id,omitempty"`
-	RouteInstanceId     string                 `protobuf:"bytes,2,opt,name=route_instance_id,json=routeInstanceId,proto3" json:"route_instance_id,omitempty"`
-	SocksAddress        string                 `protobuf:"bytes,3,opt,name=socks_address,json=socksAddress,proto3" json:"socks_address,omitempty"` // local probe inbound, 127.0.0.1:port
-	SocksUsername       string                 `protobuf:"bytes,4,opt,name=socks_username,json=socksUsername,proto3" json:"socks_username,omitempty"`
-	SocksPassword       string                 `protobuf:"bytes,5,opt,name=socks_password,json=socksPassword,proto3" json:"socks_password,omitempty"`
-	EchoUrl             string                 `protobuf:"bytes,6,opt,name=echo_url,json=echoUrl,proto3" json:"echo_url,omitempty"`
-	ExpectEgressAddress string                 `protobuf:"bytes,7,opt,name=expect_egress_address,json=expectEgressAddress,proto3" json:"expect_egress_address,omitempty"` // empty: only check the route answers
-	UdpEchoAddress      string                 `protobuf:"bytes,8,opt,name=udp_echo_address,json=udpEchoAddress,proto3" json:"udp_echo_address,omitempty"`                // host:port; empty skips the UDP check
-	UdpToken            []byte                 `protobuf:"bytes,9,opt,name=udp_token,json=udpToken,proto3" json:"udp_token,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	CheckId                string                 `protobuf:"bytes,1,opt,name=check_id,json=checkId,proto3" json:"check_id,omitempty"`
+	RouteInstanceId        string                 `protobuf:"bytes,2,opt,name=route_instance_id,json=routeInstanceId,proto3" json:"route_instance_id,omitempty"`
+	SocksAddress           string                 `protobuf:"bytes,3,opt,name=socks_address,json=socksAddress,proto3" json:"socks_address,omitempty"` // local probe inbound, 127.0.0.1:port
+	SocksUsername          string                 `protobuf:"bytes,4,opt,name=socks_username,json=socksUsername,proto3" json:"socks_username,omitempty"`
+	SocksPassword          string                 `protobuf:"bytes,5,opt,name=socks_password,json=socksPassword,proto3" json:"socks_password,omitempty"`
+	EchoUrl                string                 `protobuf:"bytes,6,opt,name=echo_url,json=echoUrl,proto3" json:"echo_url,omitempty"`
+	ExpectEgressAddress    string                 `protobuf:"bytes,7,opt,name=expect_egress_address,json=expectEgressAddress,proto3" json:"expect_egress_address,omitempty"` // empty: only check the route answers
+	UdpEchoAddress         string                 `protobuf:"bytes,8,opt,name=udp_echo_address,json=udpEchoAddress,proto3" json:"udp_echo_address,omitempty"`                // host:port; empty skips the UDP check
+	UdpToken               []byte                 `protobuf:"bytes,9,opt,name=udp_token,json=udpToken,proto3" json:"udp_token,omitempty"`
+	ExpectUdpEgressAddress string                 `protobuf:"bytes,10,opt,name=expect_udp_egress_address,json=expectUdpEgressAddress,proto3" json:"expect_udp_egress_address,omitempty"` // Agents that list "node_udp"
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *PathProbe) Reset() {
@@ -4930,6 +4958,13 @@ func (x *PathProbe) GetUdpToken() []byte {
 		return x.UdpToken
 	}
 	return nil
+}
+
+func (x *PathProbe) GetExpectUdpEgressAddress() string {
+	if x != nil {
+		return x.ExpectUdpEgressAddress
+	}
+	return ""
 }
 
 // RouteHealthReport carries the results of one round of checks, or the
@@ -7498,14 +7533,16 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\ahost_id\x18\x01 \x01(\tR\x06hostId\x12\x19\n" +
 	"\becho_url\x18\x02 \x01(\tR\aechoUrl\x12(\n" +
 	"\x10udp_echo_address\x18\x03 \x01(\tR\x0eudpEchoAddress\x12\x1b\n" +
-	"\tudp_token\x18\x04 \x01(\fR\budpToken\"\xa5\x01\n" +
+	"\tudp_token\x18\x04 \x01(\fR\budpToken\"\xec\x01\n" +
 	"\tNodeProbe\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x18\n" +
 	"\aaddress\x18\x03 \x01(\tR\aaddress\x12\x1a\n" +
 	"\busername\x18\x04 \x01(\tR\busername\x12\x1a\n" +
 	"\bpassword\x18\x05 \x01(\tR\bpassword\x12\x19\n" +
-	"\becho_url\x18\x06 \x01(\tR\aechoUrl\"\x95\x01\n" +
+	"\becho_url\x18\x06 \x01(\tR\aechoUrl\x12(\n" +
+	"\x10udp_echo_address\x18\a \x01(\tR\x0eudpEchoAddress\x12\x1b\n" +
+	"\tudp_token\x18\b \x01(\fR\budpToken\"\x95\x01\n" +
 	"\x12RealityTargetProbe\x12\x1b\n" +
 	"\ttarget_id\x18\x01 \x01(\tR\btargetId\x12\x1f\n" +
 	"\vserver_name\x18\x02 \x01(\tR\n" +
@@ -7576,7 +7613,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	" \x01(\tR\fobfsPassword\x12\x1a\n" +
 	"\busername\x18\v \x01(\tR\busername\x12\x1a\n" +
 	"\bpassword\x18\f \x01(\tR\bpassword\x12%\n" +
-	"\x0econnect_target\x18\r \x01(\tR\rconnectTarget\"\xdb\x02\n" +
+	"\x0econnect_target\x18\r \x01(\tR\rconnectTarget\"\x96\x03\n" +
 	"\tPathProbe\x12\x19\n" +
 	"\bcheck_id\x18\x01 \x01(\tR\acheckId\x12*\n" +
 	"\x11route_instance_id\x18\x02 \x01(\tR\x0frouteInstanceId\x12#\n" +
@@ -7586,7 +7623,9 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\becho_url\x18\x06 \x01(\tR\aechoUrl\x122\n" +
 	"\x15expect_egress_address\x18\a \x01(\tR\x13expectEgressAddress\x12(\n" +
 	"\x10udp_echo_address\x18\b \x01(\tR\x0eudpEchoAddress\x12\x1b\n" +
-	"\tudp_token\x18\t \x01(\fR\budpToken\"Q\n" +
+	"\tudp_token\x18\t \x01(\fR\budpToken\x129\n" +
+	"\x19expect_udp_egress_address\x18\n" +
+	" \x01(\tR\x16expectUdpEgressAddress\"Q\n" +
 	"\x11RouteHealthReport\x12<\n" +
 	"\aresults\x18\x01 \x03(\v2\".catboat.agent.v1.RouteCheckResultR\aresults\"\xa1\x04\n" +
 	"\x10RouteCheckResult\x12\x19\n" +
