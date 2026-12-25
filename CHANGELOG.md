@@ -15,7 +15,7 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 ### Changed
 
 - The port check before a switch covers UDP for Shadowsocks and direct inbounds that listen on both, and keeps TCP and UDP apart, so a TCP and a UDP listener can share a port number.
-- CI and the distribution tests run against Chantey 1.14.10-chantey.2; the distribution tests also take over a real systemd service.
+- CI and the distribution tests run against Chantey 1.14.10-chantey.3; the distribution tests also take over a real systemd service.
 - A SOCKS5 Node is probed from the Host's pinned source address when one is set, as the engine dials it and as an HTTP proxy Node already was.
 
 - Ubuntu 26.04 LTS is tested: `test/distros/run.sh`, and so the `distros` workflow, boots it with its own systemd (259) and runs the engine driver tests and the install steps there, as on the other tested systems. The Agent needed no change. On a machine that still mounts cgroup v1, `run.sh` now gives the distributions cgroup v2, which systemd 258 and later need to boot.
