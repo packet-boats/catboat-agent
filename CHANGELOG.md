@@ -28,6 +28,10 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 - A device removed from a route and added again within two seconds keeps the connections it opens after it is back. The Agent closes a removed device's connections twice, the second time for those that were still logging in, and the second pass closed the new ones too.
 - The bytes a route's end-to-end check moved are counted right when it reads and writes at the same time. Now and then a few were missed in the probe traffic.
 
+## 1.0.2
+
+It has the same code as 1.0.1. Catboat 1.0.2 ships it with Chantey 1.14.10-chantey.1.1, the engine CI now tests it with, which fixes a security problem in routes that carry UDP: the engine applied a route's rules only to the first destination of a UDP session, so a subscriber could reach private addresses of the exit Host's network and refused UDP ports in the same session.
+
 ## 1.0.1
 
 ### Fixed
