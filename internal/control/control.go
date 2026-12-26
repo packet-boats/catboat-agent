@@ -1398,11 +1398,16 @@ func result(target, prop string, err error, value string, at *timestamppb.Timest
 	return r
 }
 
-// auditTakeover records how a take-over of a systemd service ended.
+// auditTakeover records how a take-over of a systemd service went.
 func (a *Agent) auditTakeover(r singbox.TakeoverResult) {
 	p := map[string]any{"unit": r.Unit, "revision": r.Revision, "ports": r.Ports}
 	if r.Succeeded {
-		a.audit.Add("host.unit.takeover", "host", a.enr.HostID, "succeeded", "the release passed verification; the service stays stopped", p)
+		p["kept_stopped"] = r.KeptStopped
+		reason := "the release passed verification; the service stays stopped and can't start while Catboat listens on its ports"
+		if !r.KeptStopped {
+			reason = "the release passed verification; the service stays stopped, but the Agent could not keep it from being started again"
+		}
+		a.audit.Add("host.unit.takeover", "host", a.enr.HostID, "succeeded", reason, p)
 		return
 	}
 	p["reason"] = r.Reason

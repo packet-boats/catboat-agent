@@ -57,13 +57,18 @@ func newFakeService(t *testing.T, unit string, enabled bool) *fakeService {
 		}
 		return nil
 	}
-	t.Cleanup(func() { systemctl, portHolders = oldCtl, oldHolders })
+	oldUnits := runtimeUnits
+	runtimeUnits = t.TempDir()
+	t.Cleanup(func() { systemctl, portHolders, runtimeUnits = oldCtl, oldHolders, oldUnits })
 	return s
 }
 
 func (s *fakeService) systemctl(_ context.Context, args ...string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(args) == 1 && args[0] == "daemon-reload" {
+		return "", nil
+	}
 	s.calls = append(s.calls, strings.Join(args, " "))
 	if len(args) != 2 || args[1] != s.unit {
 		return "", fmt.Errorf("unexpected systemctl %v", args)
@@ -74,6 +79,11 @@ func (s *fakeService) systemctl(_ context.Context, args ...string) (string, erro
 			return "enabled", nil
 		}
 		return "disabled", errors.New("exit status 1")
+	case "is-active":
+		if s.l != nil {
+			return "active", nil
+		}
+		return "inactive", errors.New("exit status 3")
 	case "stop":
 		if s.l != nil {
 			s.l.Close()
@@ -81,6 +91,9 @@ func (s *fakeService) systemctl(_ context.Context, args ...string) (string, erro
 		}
 	case "start":
 		if s.l == nil {
+			if s.keptStopped() {
+				return "Assertion failed on job for " + s.unit, errors.New("exit status 1")
+			}
 			l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.port))
 			if err != nil {
 				return "address in use", err
@@ -93,6 +106,12 @@ func (s *fakeService) systemctl(_ context.Context, args ...string) (string, erro
 		s.enabled = false
 	}
 	return "", nil
+}
+
+// keptStopped says whether systemd would refuse to start the service.
+func (s *fakeService) keptStopped() bool {
+	_, err := os.Stat(keptDropIn(s.unit))
+	return err == nil
 }
 
 func (s *fakeService) state() (running, enabled bool, calls []string) {
@@ -122,6 +141,13 @@ func takeoverSetup(t *testing.T, enabled bool) (*Driver, *fakeService, Release, 
 	return d, svc, rel, results
 }
 
+// startService tries to start the service, as another program on the
+// server might.
+func startService(svc *fakeService) error {
+	_, err := systemctl(context.Background(), "start", svc.unit)
+	return err
+}
+
 func TestTakeoverVerified(t *testing.T) {
 	d, svc, rel, results := takeoverSetup(t, true)
 	ctx := context.Background()
@@ -135,11 +161,17 @@ func TestTakeoverVerified(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := <-results
-	if !r.Succeeded || r.Unit != "sing-box.service" || r.Revision != 2 || !slices.Equal(r.Ports, []string{fmt.Sprintf("127.0.0.1:%d/tcp", svc.port)}) {
+	if !r.Succeeded || !r.KeptStopped || r.Unit != "sing-box.service" || r.Revision != 2 || !slices.Equal(r.Ports, []string{fmt.Sprintf("127.0.0.1:%d/tcp", svc.port)}) {
 		t.Fatalf("result %+v", r)
+	}
+	if _, pending := d.pendingTakeover(); !pending || !svc.keptStopped() {
+		t.Fatalf("after verification: pending %v, kept stopped %v", pending, svc.keptStopped())
 	}
 	if err := d.Commit(2); err != nil {
 		t.Fatal(err)
+	}
+	if len(results) != 0 {
+		t.Fatalf("the commit told it again: %+v", <-results)
 	}
 	running, enabled, calls := svc.state()
 	if running || enabled || !slices.Equal(calls, []string{"is-enabled sing-box.service", "stop sing-box.service", "disable sing-box.service"}) {
@@ -147,6 +179,108 @@ func TestTakeoverVerified(t *testing.T) {
 	}
 	if _, pending := d.pendingTakeover(); pending {
 		t.Fatal("still pending")
+	}
+}
+
+// A service that was taken over can't start while the running release or
+// last-known-good listens on its ports, and can once neither does.
+func TestTakeoverKeptStopped(t *testing.T) {
+	d, svc, rel, _ := takeoverSetup(t, true)
+	ctx := context.Background()
+	if err := d.Activate(ctx, 2, rel.ConfigDigest); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.VerifyDone(ctx, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Commit(2); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(keptDropIn(svc.unit))
+	if err != nil || !strings.Contains(string(b), "\n[Unit]\nAssertPathExists=!"+keptDropIn(svc.unit)+"\n") {
+		t.Fatalf("drop-in %v\n%s", err, b)
+	}
+	if startService(svc) == nil {
+		t.Fatal("the service started")
+	}
+	cfg3 := config(freePort(t))
+	rel3 := release(3, rel.EngineVersion, cfg3)
+	if err := d.Prepare(ctx, rel3, cfg3); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Activate(ctx, 3, rel3.ConfigDigest); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.keptStopped() {
+		t.Fatal("let go before the commit, while last-known-good listens on the port")
+	}
+	if err := d.Commit(3); err != nil {
+		t.Fatal(err)
+	}
+	if svc.keptStopped() || len(d.keptUnits()) != 0 {
+		t.Fatal("still kept stopped")
+	}
+	if _, err := os.Stat(runtimeUnits + "/" + svc.unit + ".d"); !os.IsNotExist(err) {
+		t.Fatalf("the drop-in's directory: %v", err)
+	}
+	if err := startService(svc); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// After a reboot Resume keeps the service stopped again, unless the
+// operator took the drop-in away and turned the service on.
+func TestTakeoverKeptStoppedResume(t *testing.T) {
+	d, svc, rel, _ := takeoverSetup(t, true)
+	ctx := context.Background()
+	if err := d.Activate(ctx, 2, rel.ConfigDigest); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Commit(2); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.keptStopped() {
+		t.Fatal("not kept stopped after a commit without a verification")
+	}
+	resume := func() *Driver {
+		d.Stop()
+		os.RemoveAll(runtimeUnits + "/" + svc.unit + ".d")
+		d2 := &Driver{StateDir: d.StateDir, Log: slog.New(slog.DiscardHandler)}
+		t.Cleanup(d2.Stop)
+		if err := d2.Resume(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return d2
+	}
+	d = resume()
+	if !svc.keptStopped() {
+		t.Fatal("not kept stopped after a reboot")
+	}
+	svc.mu.Lock()
+	svc.enabled = true
+	svc.mu.Unlock()
+	d = resume()
+	if svc.keptStopped() || len(d.keptUnits()) != 0 {
+		t.Fatal("kept stopped although the operator enabled it")
+	}
+}
+
+// When the Host leaves Catboat the service can start again.
+func TestTakeoverLetGo(t *testing.T) {
+	d, svc, rel, _ := takeoverSetup(t, true)
+	if err := d.Activate(context.Background(), 2, rel.ConfigDigest); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Commit(2); err != nil {
+		t.Fatal(err)
+	}
+	d.Stop()
+	d.LetServicesGo()
+	if svc.keptStopped() || len(d.keptUnits()) != 0 {
+		t.Fatal("still kept stopped")
+	}
+	if err := startService(svc); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -200,21 +334,54 @@ func TestTakeoverWindow(t *testing.T) {
 	}
 }
 
-// A control-plane rollback gives the ports back too.
+// A control-plane rollback gives the ports back too, also after the release
+// passed verification and after the Agent restarted: another Host of the
+// same deployment may have failed.
 func TestTakeoverRollback(t *testing.T) {
-	d, svc, rel, results := takeoverSetup(t, true)
-	ctx := context.Background()
-	if err := d.Activate(ctx, rel.Revision, rel.ConfigDigest); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if r := <-results; r.Reason != "rolled_back" {
-		t.Fatalf("result %+v", r)
-	}
-	if running, enabled, _ := svc.state(); !running || !enabled || runningRevision(d) != 1 {
-		t.Fatal("not given back")
+	for _, c := range []struct {
+		name            string
+		verify, restart bool
+	}{{"before verification", false, false}, {"after verification", true, false}, {"after verification and a restart", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			d, svc, rel, results := takeoverSetup(t, true)
+			ctx := context.Background()
+			if err := d.Activate(ctx, rel.Revision, rel.ConfigDigest); err != nil {
+				t.Fatal(err)
+			}
+			if c.verify {
+				if err := d.VerifyDone(ctx, 2, nil); err != nil {
+					t.Fatal(err)
+				}
+				if r := <-results; !r.Succeeded || !r.KeptStopped {
+					t.Fatalf("result %+v", r)
+				}
+			}
+			if c.restart {
+				d.Stop()
+				tk, _ := d.pendingTakeover()
+				tk.Deadline = time.Now().Add(-time.Second)
+				if err := writeTakeover(d, *tk); err != nil {
+					t.Fatal(err)
+				}
+				d = &Driver{StateDir: d.StateDir, Log: slog.New(slog.DiscardHandler), OnTakeover: d.OnTakeover}
+				t.Cleanup(d.Stop)
+				if err := d.Resume(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if running, _, _ := svc.state(); running || runningRevision(d) != 2 {
+					t.Fatalf("a verified take-over was given back, engine on revision %d", runningRevision(d))
+				}
+			}
+			if err := d.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if r := <-results; r.Succeeded || r.Reason != "rolled_back" || r.Error != "" {
+				t.Fatalf("result %+v", r)
+			}
+			if running, enabled, _ := svc.state(); !running || !enabled || runningRevision(d) != 1 || svc.keptStopped() {
+				t.Fatal("not given back")
+			}
+		})
 	}
 }
 
@@ -338,7 +505,9 @@ func TestTakeoverSystemd(t *testing.T) {
 	}
 	waitFor("listening again", func() bool { return listening(port) })
 
-	// Verified: the service stays stopped and disabled.
+	// Verified and committed: the service stays stopped and disabled, and
+	// nothing starts it while the engine holds its port. Its unit file is
+	// in /etc/systemd/system, where it can't be masked.
 	if err := d.Activate(ctx, 2, rel.ConfigDigest); err != nil {
 		t.Fatal(err)
 	}
@@ -353,5 +522,27 @@ func TestTakeoverSystemd(t *testing.T) {
 	}
 	if a, e := ctl("is-active", unit), ctl("is-enabled", unit); a != "inactive" || e != "disabled" || !listening(port) {
 		t.Fatalf("after commit: %s, %s, listening %v", a, e, listening(port))
+	}
+	for _, verb := range []string{"start", "restart"} {
+		if out, err := systemctl(ctx, verb, unit); err == nil || !strings.Contains(out, "Assertion failed") {
+			t.Fatalf("%s: %v %s", verb, err, out)
+		}
+	}
+	if out := ctl("status", "--no-pager", unit); !strings.Contains(out, KeptStoppedDropIn) {
+		t.Fatalf("status does not name the drop-in:\n%s", out)
+	}
+	if a := ctl("is-active", unit); a != "inactive" || !listening(port) {
+		t.Fatalf("after starts: %s, listening %v", a, listening(port))
+	}
+
+	// Catboat moves to another port: the service can have its own again.
+	cfg3 := config(freePort(t))
+	deploy(t, d, release(3, v, cfg3), cfg3)
+	if out, err := systemctl(ctx, "enable", "--now", unit); err != nil {
+		t.Fatalf("enable --now after Catboat left the port: %v %s", err, out)
+	}
+	waitFor("listening once Catboat left the port", func() bool { return listening(port) })
+	if a := ctl("is-active", unit); a != "active" {
+		t.Fatalf("after Catboat left the port: %s", a)
 	}
 }

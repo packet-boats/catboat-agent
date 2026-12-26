@@ -379,13 +379,27 @@ The operator can let a deployment take over that service instead
 (`unit_takeover`). The Agent then checks that it is a system service holding
 one of the ports, stops it, and disables it if it was enabled, before it
 starts the engine. If the engine fails to start, verification fails, the
-control plane rolls back, or the deployment is neither verified nor
-committed within 60 seconds by the Host's clock, the Agent restores
-last-known-good and starts the service again, enabling it again if it was.
-The pending take-over is kept in `takeover.json` in the state directory, so
-an Agent restart in between still finishes it. The outcome is audited as
-`host.unit.takeover`. Services in containers, scopes or a user's session
-can't be taken over, nor can Catboat's own.
+control plane rolls back before the commit, or the deployment is neither
+verified nor committed within 60 seconds by the Host's clock, the Agent
+restores last-known-good and starts the service again, enabling it again if
+it was. The pending take-over is kept in `takeover.json` in the state
+directory, so an Agent restart in between still finishes it. The outcome is
+audited as `host.unit.takeover`. Services in containers, scopes or a user's
+session can't be taken over, nor can Catboat's own.
+
+A stopped service can be started again by something else on the server: the
+job that renews the old server's certificate often restarts it by name. It
+would then try to get its ports back whenever the engine restarts. So from
+verification on, the Agent keeps the service from starting with a drop-in,
+`/run/systemd/system/<unit>.d/90-catboat-kept-stopped.conf`, for as long as
+the running release or last-known-good listens on one of the ports it held.
+`systemctl start` then fails with "Assertion failed", and `systemctl status`
+names the file. The Agent puts it back after a reboot and removes it once
+Catboat has left the ports, when the Host is removed from Catboat, and on
+`catboat-agent uninstall`. To use the service on other ports meanwhile,
+change them, delete the file and enable the service. The services kept
+stopped are in `kept-stopped.json` in the state directory. Take-overs made
+by Agents before 1.1.0-alpha.2 aren't covered.
 
 ## IPv6
 

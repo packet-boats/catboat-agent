@@ -2468,8 +2468,9 @@ type PrepareDeployment struct {
 	// or is committed within 60 seconds, by the Agent's own clock, the Agent
 	// restores last-known-good on its own and starts the unit again (enabling
 	// it if it was enabled), also when verification fails or a Rollback
-	// comes first. Audited as host.unit.takeover. Agents that list
-	// "unit_takeover" handle it.
+	// comes before the commit. From verification on the unit can't start while
+	// the release or last-known-good listens on the ports it held. Audited as
+	// host.unit.takeover. Agents that list "unit_takeover" handle it.
 	TakeOverUnit  string `protobuf:"bytes,9,opt,name=take_over_unit,json=takeOverUnit,proto3" json:"take_over_unit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

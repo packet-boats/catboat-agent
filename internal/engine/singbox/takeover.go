@@ -25,26 +25,34 @@ import (
 // service holds, and only if it holds one of them. Activate stops it and
 // disables it if it was enabled, then starts the engine. The release has
 // TakeoverWindow to pass verification or be committed; if it fails to start
-// or verify, is rolled back, or the window runs out, the Agent restores
-// last-known-good and starts the service again, enabling it if it was. The
-// pending take-over is kept in the state directory, so an Agent restart in
-// between still finishes it.
+// or verify, or the window runs out, the Agent restores last-known-good and
+// starts the service again, enabling it if it was. So does a rollback, also
+// one that comes after verification: only the commit makes a take-over
+// final. The pending take-over is kept in the state directory, so an Agent
+// restart in between still finishes it.
+//
+// From verification on, the service can't start for as long as Catboat may
+// listen on one of the ports it held, see keptstopped.go.
 
 // TakeoverWindow is how long a release that took over a service has to pass
 // verification.
 var TakeoverWindow = 60 * time.Second
 
-// TakeoverResult is how a take-over ended, for the audit log.
+// TakeoverResult is how a take-over went, for the audit log. One that
+// succeeded is followed by a second result if a rollback undoes it before
+// the commit.
 type TakeoverResult struct {
 	Unit     string
 	Revision uint64
 	Ports    []string // "<address>:<port>/<proto>" the service held
-	// Succeeded: the release passed verification and the service stays
-	// stopped. Otherwise the service runs again and Reason says why:
-	// engine_start_failed, verification_failed, rolled_back or
-	// not_verified_in_time.
-	Succeeded bool
-	Reason    string
+	// Succeeded: the release passed verification, or was committed without
+	// one, and the service stays stopped; KeptStopped says that it can't
+	// start either while Catboat listens on Ports. Otherwise the service
+	// runs again and Reason says why: engine_start_failed,
+	// verification_failed, rolled_back or not_verified_in_time.
+	Succeeded   bool
+	KeptStopped bool
+	Reason      string
 	// Error is set when the service could not be started again.
 	Error string
 }
@@ -55,6 +63,9 @@ type takeover struct {
 	Ports      []string  `json:"ports,omitempty"`
 	WasEnabled bool      `json:"was_enabled"`
 	Deadline   time.Time `json:"deadline"`
+	// Verified: the release passed verification, so the deadline is met
+	// and only a rollback gives the ports back.
+	Verified bool `json:"verified,omitempty"`
 }
 
 func (d *Driver) takeoverFile() string { return filepath.Join(d.StateDir, "takeover.json") }
@@ -118,22 +129,54 @@ func (d *Driver) armTakeover(t takeover) {
 	})
 }
 
-// settleTakeover keeps the service of a pending take-over of rev stopped:
-// the release passed verification.
+// verifiedTakeover notes that the release of a pending take-over passed
+// verification: the window no longer matters.
+func (d *Driver) verifiedTakeover(rev uint64) {
+	d.toMu.Lock()
+	defer d.toMu.Unlock()
+	t, ok := d.pendingTakeover()
+	if !ok || t.Revision != rev || t.Verified {
+		return
+	}
+	d.disarmTakeover()
+	t.Verified = true
+	if err := state.WriteJSON(d.takeoverFile(), t, 0o600); err != nil {
+		d.Log.Warn("could not save a verified take-over", "unit", t.Unit, "err", err)
+	}
+	d.tookOver(t)
+}
+
+// tookOver keeps the service of t from starting and tells OnTakeover that
+// the take-over succeeded. The caller holds toMu.
+func (d *Driver) tookOver(t *takeover) {
+	d.Log.Info("took over a service", "unit", t.Unit, "revision", t.Revision)
+	kept := d.keepStopped(t.Unit, t.Ports)
+	d.takeoverDone(TakeoverResult{Unit: t.Unit, Revision: t.Revision, Ports: t.Ports, Succeeded: true, KeptStopped: kept})
+}
+
+// settleTakeover makes the pending take-over of rev final: the release was
+// committed. One of an earlier release that passed verification is final
+// too, as rev took over from it.
 func (d *Driver) settleTakeover(rev uint64) {
 	d.toMu.Lock()
 	defer d.toMu.Unlock()
 	t, ok := d.pendingTakeover()
-	if !ok || t.Revision != rev {
+	if !ok || t.Revision != rev && !(t.Verified && t.Revision < rev) {
 		return
 	}
+	d.disarmTakeover()
+	os.Remove(d.takeoverFile())
+	if !t.Verified {
+		d.tookOver(t)
+	}
+}
+
+// disarmTakeover stops the window's timer. The caller holds toMu.
+func (d *Driver) disarmTakeover() {
 	if d.toTimer != nil {
 		d.toTimer.Stop()
 		d.toTimer = nil
 	}
-	os.Remove(d.takeoverFile())
-	d.Log.Info("took over a service", "unit", t.Unit, "revision", rev)
-	d.takeoverDone(TakeoverResult{Unit: t.Unit, Revision: rev, Ports: t.Ports, Succeeded: true})
 }
 
 // revertTakeover gives the ports back to the service of a pending take-over
@@ -147,15 +190,15 @@ func (d *Driver) revertTakeover(ctx context.Context, rev uint64, reason string, 
 	if !ok || t.Revision != rev {
 		return false, nil
 	}
-	if d.toTimer != nil {
-		d.toTimer.Stop()
-		d.toTimer = nil
-	}
+	d.disarmTakeover()
 	var errs []error
 	if restore {
 		if err := d.restoreLKG(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("restore last-known-good: %w", err))
 		}
+	}
+	if err := d.letGo(t.Unit); err != nil {
+		errs = append(errs, fmt.Errorf("let %s start again: %w", t.Unit, err))
 	}
 	if t.WasEnabled {
 		if out, err := systemctl(ctx, "enable", t.Unit); err != nil {
@@ -184,12 +227,12 @@ func (d *Driver) takeoverDone(r TakeoverResult) {
 	}
 }
 
-// VerifyDone settles a pending take-over of rev once its verification
-// passed, and reverts it when verification failed: then the error says the
-// Agent restored last-known-good and started the service again.
+// VerifyDone notes that rev passed verification for its pending take-over,
+// if any, and reverts the take-over when verification failed: then the error
+// says the Agent restored last-known-good and started the service again.
 func (d *Driver) VerifyDone(ctx context.Context, rev uint64, verr error) error {
 	if verr == nil {
-		d.settleTakeover(rev)
+		d.verifiedTakeover(rev)
 		return nil
 	}
 	pending, err := d.revertTakeover(ctx, rev, "verification_failed", true)
@@ -209,10 +252,11 @@ func (d *Driver) VerifyDone(ctx context.Context, rev uint64, verr error) error {
 
 // resumeTakeover finishes a take-over an earlier Agent process left
 // pending: it reverts one whose window has run out, else waits for the
-// rest of it.
+// rest of it. A verified one waits for its commit or a rollback.
 func (d *Driver) resumeTakeover(ctx context.Context) {
 	d.toMu.Lock()
 	t, ok := d.pendingTakeover()
+	ok = ok && !t.Verified
 	if ok && time.Now().Before(t.Deadline) {
 		d.armTakeover(*t)
 	}

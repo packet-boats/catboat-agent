@@ -89,8 +89,10 @@ func (a *Agent) cleanupRefused() {
 // Catboat put on the Host but the Agent's program and service files: the
 // engine binaries, configurations and log, the certificates and keys, the
 // usage, audit and device source queues, and the Agent's identity and
-// enrollment. The engine is stopped first. The marker stays.
+// enrollment. The engine is stopped first. A service that was taken over can
+// start again. The marker stays.
 func (a *Agent) cleanup() error {
+	a.driver.LetServicesGo()
 	a.audit.Close()
 	a.sources.Close()
 	a.latency.Close()

@@ -217,6 +217,9 @@ type Driver struct {
 	// reverts the pending one when its window runs out.
 	toMu    sync.Mutex
 	toTimer *time.Timer
+	// keptMu is held while services that were taken over are kept from
+	// starting or let go.
+	keptMu sync.Mutex
 }
 
 func (d *Driver) logger() *slog.Logger {
@@ -459,6 +462,7 @@ func (d *Driver) Commit(rev uint64) error {
 	} else {
 		d.logger().Warn("could not read the certificates last-known-good names", "err", err)
 	}
+	d.syncKeptStopped(context.Background())
 	d.prune(dir)
 	return nil
 }
@@ -471,7 +475,9 @@ func (d *Driver) Rollback(ctx context.Context) error {
 			return err
 		}
 	}
-	return d.restoreLKG(ctx)
+	err := d.restoreLKG(ctx)
+	d.syncKeptStopped(ctx)
+	return err
 }
 
 func (d *Driver) restoreLKG(ctx context.Context) error {
@@ -536,6 +542,9 @@ func (d *Driver) Resume(ctx context.Context) error {
 			}
 		}
 	}
+	// A reboot dropped what keeps a service that was taken over from
+	// starting: back before the engine starts.
+	d.syncKeptStopped(ctx)
 	defer d.resumeTakeover(ctx)
 	if pid := d.survivor(rel); pid > 0 {
 		if err := d.adopt(ctx, rel, pid, users); err == nil {

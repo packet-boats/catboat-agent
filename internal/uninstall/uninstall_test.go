@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 )
 
 type fakeHost struct {
@@ -74,6 +76,25 @@ func TestUninstallSystemd(t *testing.T) {
 	}
 	if !strings.Contains(h.out.String(), "removed "+filepath.Join(h.root, Binary)) {
 		t.Errorf("output: %s", h.out.String())
+	}
+}
+
+// A service that Catboat took over can start again; its other drop-ins stay.
+func TestUninstallTakenOver(t *testing.T) {
+	const units = "run/systemd/system/"
+	h := newFakeHost(t, "var/lib/catboat-agent/decommissioned", "etc/systemd/system/catboat-agent.service",
+		units+"sing-box.service.d/"+singbox.KeptStoppedDropIn, units+"xray.service.d/"+singbox.KeptStoppedDropIn, units+"xray.service.d/10-local.conf")
+	if err := Run(h.options("systemd")); err != nil {
+		t.Fatal(err)
+	}
+	if left := h.left(); !slices.Equal(left, []string{units + "xray.service.d/10-local.conf"}) {
+		t.Errorf("left: %v", left)
+	}
+	if exists(filepath.Join(h.root, units+"sing-box.service.d")) {
+		t.Error("the empty drop-in directory stays")
+	}
+	if !slices.Contains(h.ran, "systemctl daemon-reload") || !strings.Contains(h.out.String(), "sing-box.service, which Catboat had taken over, can start again") {
+		t.Errorf("ran %v, output: %s", h.ran, h.out.String())
 	}
 }
 

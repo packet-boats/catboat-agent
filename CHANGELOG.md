@@ -7,6 +7,12 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 ### Changed
 
 - The commands the Agent suggests name it by its full path, `/usr/local/bin/catboat-agent`: `uninstall` when its Host was removed, `enroll` when it isn't enrolled or the engine's system user is missing. A root shell from `sudo -i` on Rocky Linux and AlmaLinux has no `/usr/local/bin` in its PATH, so the short name wasn't found there.
+- A systemd service that was taken over can't start while Catboat listens on one of the ports it held. Something else on the server, such as the job that renews the old server's certificate, could restart it by name, and it could then win its ports back when the engine restarted. The Agent keeps it from starting with a drop-in in `/run/systemd/system/<unit>.d`, and removes that once Catboat has left the ports, when the Host is removed from Catboat, and on `catboat-agent uninstall`. Services taken over with 1.1.0-alpha.1 aren't covered: make sure nothing restarts them.
+- The audit event `host.unit.takeover` says whether the service is kept from starting (`kept_stopped`).
+
+### Fixed
+
+- A rollback that comes after a deployment passed verification, but before its commit, starts the service again that the deployment took over. Only last-known-good came back before, and the service stayed stopped and disabled. A second `host.unit.takeover` event records it, with the reason `rolled_back`.
 
 ## 1.1.0-alpha.1
 

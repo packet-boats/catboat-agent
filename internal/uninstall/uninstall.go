@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/packet-boats/catboat-agent/internal/engine/singbox"
 )
 
 // The paths the control plane's install script writes.
@@ -84,6 +86,18 @@ func Run(o Options) error {
 		}
 	}
 	step("stop the engine", stopChild(o.StateDir))
+
+	// Services Catboat took over can start again.
+	kept, _ := filepath.Glob(o.path(filepath.Join("/run/systemd/system", "*.d", singbox.KeptStoppedDropIn)))
+	for _, p := range kept {
+		if err := os.Remove(p); err != nil {
+			step("remove "+p, err)
+			continue
+		}
+		os.Remove(filepath.Dir(p)) // only when that leaves it empty
+		unit := strings.TrimSuffix(filepath.Base(filepath.Dir(p)), ".d")
+		fmt.Fprintf(o.Out, "%s, which Catboat had taken over, can start again: systemctl enable --now %s\n", unit, unit)
+	}
 
 	for _, p := range []string{o.StateDir, o.path(SystemdUnit), o.path(OpenRCService), o.path(OpenRCLogrotate), o.path(OpenRCLog), o.path(Binary)} {
 		if !exists(p) {
