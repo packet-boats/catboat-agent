@@ -4,6 +4,10 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 
 ## Unreleased
 
+### Added
+
+- The heartbeat says more about a Host's load, for alerts in the control plane: how long tasks waited for the CPU, memory and I/O (`psi_cpu_some_avg10`, `psi_memory_some_avg10`, `psi_io_some_avg10`, from `/proc/pressure`), the connections the kernel tracks and its limit (`conntrack_count`, `conntrack_max`), and the engine's open files and sockets and its limit (`engine_open_fds`, `engine_fd_limit`). They are read from `/proc`, without external commands, and what can't be read is left out, never 0: the kernel may have no pressure information (Rocky Linux and AlmaLinux 9 have it turned off unless the kernel starts with `psi=1`), `nf_conntrack` may not be loaded, and the engine may not be running. Capability `host_load`.
+
 ### Changed
 
 - The commands the Agent suggests name it by its full path, `/usr/local/bin/catboat-agent`: `uninstall` when its Host was removed, `enroll` when it isn't enrolled or the engine's system user is missing. A root shell from `sudo -i` on Rocky Linux and AlmaLinux has no `/usr/local/bin` in its PATH, so the short name wasn't found there.

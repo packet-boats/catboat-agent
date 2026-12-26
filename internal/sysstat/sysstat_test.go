@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -114,4 +115,61 @@ func deref(p *float32) float32 {
 		return -1
 	}
 	return *p
+}
+
+const limits = `Limit                     Soft Limit           Hard Limit           Units
+Max cpu time              unlimited            unlimited            seconds
+Max open files            65536                524288               files
+Max locked memory         8388608              8388608              bytes
+`
+
+func TestReadLoad(t *testing.T) {
+	proc := t.TempDir()
+	write(t, proc, "pressure/cpu", "some avg10=12.34 avg60=8.00 avg300=2.00 total=123456\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=9\n")
+	write(t, proc, "pressure/memory", "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=5.00 avg60=0.00 avg300=0.00 total=0\n")
+	write(t, proc, "pressure/io", "some avg10=100.00 avg60=0.00 avg300=0.00 total=0\n")
+	write(t, proc, "sys/net/netfilter/nf_conntrack_count", "1234\n")
+	write(t, proc, "sys/net/netfilter/nf_conntrack_max", "65536\n")
+	write(t, proc, "4242/limits", limits)
+	const open = 2100 // more than one batch
+	for i := range open {
+		write(t, proc, "4242/fd/"+strconv.Itoa(i), "")
+	}
+	r := &Reader{Proc: proc}
+
+	s := r.Read("", 4242)
+	if !near(s.PsiCpuSomeAvg10, 12.34) || !near(s.PsiMemorySomeAvg10, 0) || !near(s.PsiIoSomeAvg10, 100) {
+		t.Errorf("pressure cpu %v memory %v io %v", deref(s.PsiCpuSomeAvg10), deref(s.PsiMemorySomeAvg10), deref(s.PsiIoSomeAvg10))
+	}
+	if s.ConntrackCount == nil || *s.ConntrackCount != 1234 || s.ConntrackMax == nil || *s.ConntrackMax != 65536 {
+		t.Errorf("conntrack %v of %v", s.ConntrackCount, s.ConntrackMax)
+	}
+	if s.EngineOpenFds == nil || *s.EngineOpenFds != open || s.EngineFdLimit == nil || *s.EngineFdLimit != 65536 {
+		t.Errorf("engine files %v of %v", s.EngineOpenFds, s.EngineFdLimit)
+	}
+
+	// Without an engine there is nothing to say about its files.
+	if s = r.Read("", 0); s.EngineOpenFds != nil || s.EngineFdLimit != nil {
+		t.Errorf("engine files with no engine: %v of %v", *s.EngineOpenFds, *s.EngineFdLimit)
+	}
+}
+
+// What can't be read is left out, never 0.
+func TestReadLoadNothing(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"nothing there":  {},
+		"empty files":    {"pressure/cpu": "", "sys/net/netfilter/nf_conntrack_count": "", "4242/limits": ""},
+		"other contents": {"pressure/cpu": "full avg10=3.00\nsome avg60=1.00\n", "pressure/io": "some avg10=x\n", "sys/net/netfilter/nf_conntrack_max": "-1\n", "4242/limits": "Max open files\n"},
+		"no limit":       {"4242/limits": "Max open files            unlimited            unlimited            files\n"},
+	} {
+		proc := t.TempDir()
+		for f, body := range files {
+			write(t, proc, f, body)
+		}
+		s := (&Reader{Proc: proc}).Read("", 4242)
+		if s.PsiCpuSomeAvg10 != nil || s.PsiMemorySomeAvg10 != nil || s.PsiIoSomeAvg10 != nil || s.ConntrackCount != nil ||
+			s.ConntrackMax != nil || s.EngineOpenFds != nil || s.EngineFdLimit != nil {
+			t.Errorf("%s: %+v", name, s)
+		}
+	}
 }

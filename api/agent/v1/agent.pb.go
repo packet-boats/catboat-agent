@@ -6934,8 +6934,25 @@ type HostSystem struct {
 	// ruled out.
 	CgroupCpuLimitCores    *float64 `protobuf:"fixed64,17,opt,name=cgroup_cpu_limit_cores,json=cgroupCpuLimitCores,proto3,oneof" json:"cgroup_cpu_limit_cores,omitempty"`
 	CgroupMemoryLimitBytes *uint64  `protobuf:"varint,18,opt,name=cgroup_memory_limit_bytes,json=cgroupMemoryLimitBytes,proto3,oneof" json:"cgroup_memory_limit_bytes,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// From Agents with host_load. Pressure: the share of the last 10 seconds
+	// in which at least one task waited for the CPU, for memory or for I/O,
+	// 0-100 (the "some" line's avg10 in /proc/pressure). Absent where the
+	// kernel has no pressure information or has it turned off.
+	PsiCpuSomeAvg10    *float32 `protobuf:"fixed32,19,opt,name=psi_cpu_some_avg10,json=psiCpuSomeAvg10,proto3,oneof" json:"psi_cpu_some_avg10,omitempty"`
+	PsiMemorySomeAvg10 *float32 `protobuf:"fixed32,20,opt,name=psi_memory_some_avg10,json=psiMemorySomeAvg10,proto3,oneof" json:"psi_memory_some_avg10,omitempty"`
+	PsiIoSomeAvg10     *float32 `protobuf:"fixed32,21,opt,name=psi_io_some_avg10,json=psiIoSomeAvg10,proto3,oneof" json:"psi_io_some_avg10,omitempty"`
+	// Connections the kernel tracks and the most it can track
+	// (nf_conntrack_count and nf_conntrack_max); absent while nf_conntrack is
+	// not loaded.
+	ConntrackCount *uint64 `protobuf:"varint,22,opt,name=conntrack_count,json=conntrackCount,proto3,oneof" json:"conntrack_count,omitempty"`
+	ConntrackMax   *uint64 `protobuf:"varint,23,opt,name=conntrack_max,json=conntrackMax,proto3,oneof" json:"conntrack_max,omitempty"`
+	// Files and sockets the engine has open and the most it may open (its
+	// soft limit); absent when it is not running, and the limit also when it
+	// has none.
+	EngineOpenFds *uint32 `protobuf:"varint,24,opt,name=engine_open_fds,json=engineOpenFds,proto3,oneof" json:"engine_open_fds,omitempty"`
+	EngineFdLimit *uint32 `protobuf:"varint,25,opt,name=engine_fd_limit,json=engineFdLimit,proto3,oneof" json:"engine_fd_limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HostSystem) Reset() {
@@ -7090,6 +7107,55 @@ func (x *HostSystem) GetCgroupCpuLimitCores() float64 {
 func (x *HostSystem) GetCgroupMemoryLimitBytes() uint64 {
 	if x != nil && x.CgroupMemoryLimitBytes != nil {
 		return *x.CgroupMemoryLimitBytes
+	}
+	return 0
+}
+
+func (x *HostSystem) GetPsiCpuSomeAvg10() float32 {
+	if x != nil && x.PsiCpuSomeAvg10 != nil {
+		return *x.PsiCpuSomeAvg10
+	}
+	return 0
+}
+
+func (x *HostSystem) GetPsiMemorySomeAvg10() float32 {
+	if x != nil && x.PsiMemorySomeAvg10 != nil {
+		return *x.PsiMemorySomeAvg10
+	}
+	return 0
+}
+
+func (x *HostSystem) GetPsiIoSomeAvg10() float32 {
+	if x != nil && x.PsiIoSomeAvg10 != nil {
+		return *x.PsiIoSomeAvg10
+	}
+	return 0
+}
+
+func (x *HostSystem) GetConntrackCount() uint64 {
+	if x != nil && x.ConntrackCount != nil {
+		return *x.ConntrackCount
+	}
+	return 0
+}
+
+func (x *HostSystem) GetConntrackMax() uint64 {
+	if x != nil && x.ConntrackMax != nil {
+		return *x.ConntrackMax
+	}
+	return 0
+}
+
+func (x *HostSystem) GetEngineOpenFds() uint32 {
+	if x != nil && x.EngineOpenFds != nil {
+		return *x.EngineOpenFds
+	}
+	return 0
+}
+
+func (x *HostSystem) GetEngineFdLimit() uint32 {
+	if x != nil && x.EngineFdLimit != nil {
+		return *x.EngineFdLimit
 	}
 	return 0
 }
@@ -7790,7 +7856,7 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x05bytes\x18\x06 \x01(\x03R\x05bytes\x12%\n" +
 	"\x0eactive_minutes\x18\a \x01(\x06R\ractiveMinutes\"G\n" +
 	"\x0fDeviceSourceAck\x124\n" +
-	"\x16acked_through_sequence\x18\x01 \x01(\x04R\x14ackedThroughSequence\"\xba\a\n" +
+	"\x16acked_through_sequence\x18\x01 \x01(\x04R\x14ackedThroughSequence\"\x9b\v\n" +
 	"\n" +
 	"HostSystem\x12\x1b\n" +
 	"\tcpu_cores\x18\x01 \x01(\rR\bcpuCores\x12-\n" +
@@ -7811,14 +7877,29 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x10ntp_synchronized\x18\x0f \x01(\bH\x04R\x0fntpSynchronized\x88\x01\x01\x12&\n" +
 	"\x0evirtualization\x18\x10 \x01(\tR\x0evirtualization\x128\n" +
 	"\x16cgroup_cpu_limit_cores\x18\x11 \x01(\x01H\x05R\x13cgroupCpuLimitCores\x88\x01\x01\x12>\n" +
-	"\x19cgroup_memory_limit_bytes\x18\x12 \x01(\x04H\x06R\x16cgroupMemoryLimitBytes\x88\x01\x01B\x13\n" +
+	"\x19cgroup_memory_limit_bytes\x18\x12 \x01(\x04H\x06R\x16cgroupMemoryLimitBytes\x88\x01\x01\x120\n" +
+	"\x12psi_cpu_some_avg10\x18\x13 \x01(\x02H\aR\x0fpsiCpuSomeAvg10\x88\x01\x01\x126\n" +
+	"\x15psi_memory_some_avg10\x18\x14 \x01(\x02H\bR\x12psiMemorySomeAvg10\x88\x01\x01\x12.\n" +
+	"\x11psi_io_some_avg10\x18\x15 \x01(\x02H\tR\x0epsiIoSomeAvg10\x88\x01\x01\x12,\n" +
+	"\x0fconntrack_count\x18\x16 \x01(\x04H\n" +
+	"R\x0econntrackCount\x88\x01\x01\x12(\n" +
+	"\rconntrack_max\x18\x17 \x01(\x04H\vR\fconntrackMax\x88\x01\x01\x12+\n" +
+	"\x0fengine_open_fds\x18\x18 \x01(\rH\fR\rengineOpenFds\x88\x01\x01\x12+\n" +
+	"\x0fengine_fd_limit\x18\x19 \x01(\rH\rR\rengineFdLimit\x88\x01\x01B\x13\n" +
 	"\x11_cpu_busy_percentB\x14\n" +
 	"\x12_cpu_steal_percentB\b\n" +
 	"\x06_load1B\x12\n" +
 	"\x10_clock_offset_msB\x13\n" +
 	"\x11_ntp_synchronizedB\x19\n" +
 	"\x17_cgroup_cpu_limit_coresB\x1c\n" +
-	"\x1a_cgroup_memory_limit_bytes\"'\n" +
+	"\x1a_cgroup_memory_limit_bytesB\x15\n" +
+	"\x13_psi_cpu_some_avg10B\x18\n" +
+	"\x16_psi_memory_some_avg10B\x14\n" +
+	"\x12_psi_io_some_avg10B\x12\n" +
+	"\x10_conntrack_countB\x10\n" +
+	"\x0e_conntrack_maxB\x12\n" +
+	"\x10_engine_open_fdsB\x12\n" +
+	"\x10_engine_fd_limit\"'\n" +
 	"\fDecommission\x12\x17\n" +
 	"\ahost_id\x18\x01 \x01(\tR\x06hostId\"\xa5\x01\n" +
 	"\x0eDecommissioned\x12\x17\n" +

@@ -57,7 +57,7 @@ var capabilities = []string{"install_engine", "prepare", "activate", "verify", "
 	"budgets", "policy", "close", "report_usage", "report_audit", "report_device_sources", "max_ips", "controller_term", "endpoints",
 	"reality_targets", "fallback_guards", "host_probes", "latency", "host_system", "decommission", "upgrade_agent",
 	"rollback_agent", "route_health", "previous_keys", "ipv6", "issued_certificates", "clock_offset", "virtualization",
-	"remove_certificates", "http_nodes", "listener_routing", "ss2022_single_key", "unit_takeover", "port_probes", "node_udp"}
+	"remove_certificates", "http_nodes", "listener_routing", "ss2022_single_key", "unit_takeover", "port_probes", "node_udp", "host_load"}
 
 // Capabilities are the controller messages this Agent handles, as its
 // heartbeat lists them.

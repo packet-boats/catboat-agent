@@ -3,14 +3,16 @@
 
 // Package sysstat reads how busy the Host is for the heartbeat's HostSystem:
 // CPU, load, memory and swap, the file system that holds the Agent's state,
-// uptime and the engine's resident memory. Everything comes
-// from /proc and statfs. A value that can't be read is left out, so the
-// control plane shows it as unknown rather than as zero.
+// uptime, pressure, connection tracking, and the engine's resident memory
+// and open files. Everything comes from /proc and statfs. A value that
+// can't be read is left out, so the control plane shows it as unknown
+// rather than as zero.
 package sysstat
 
 import (
 	"bufio"
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -78,7 +80,20 @@ func (r *Reader) Read(stateDir string, enginePID int) *agentv1.HostSystem {
 		if b, err := os.ReadFile(r.path(strconv.Itoa(enginePID), "status")); err == nil {
 			s.EngineRssBytes = parseKB(b)["VmRSS"]
 		}
+		if n, ok := countDir(r.path(strconv.Itoa(enginePID), "fd")); ok {
+			s.EngineOpenFds = &n
+		}
+		if b, err := os.ReadFile(r.path(strconv.Itoa(enginePID), "limits")); err == nil {
+			if n, ok := parseOpenFilesLimit(b); ok {
+				s.EngineFdLimit = &n
+			}
+		}
 	}
+	s.PsiCpuSomeAvg10 = r.pressure("cpu")
+	s.PsiMemorySomeAvg10 = r.pressure("memory")
+	s.PsiIoSomeAvg10 = r.pressure("io")
+	s.ConntrackCount = r.number("sys", "net", "netfilter", "nf_conntrack_count")
+	s.ConntrackMax = r.number("sys", "net", "netfilter", "nf_conntrack_max")
 	if stateDir != "" {
 		if total, avail, ok := diskSpace(stateDir); ok {
 			s.DiskPath, s.DiskTotalBytes, s.DiskAvailableBytes = stateDir, total, avail
@@ -93,6 +108,88 @@ func (r *Reader) path(elem ...string) string {
 		root = "/proc"
 	}
 	return filepath.Join(append([]string{root}, elem...)...)
+}
+
+// pressure is the "some" line's avg10 of /proc/pressure/<what>. The files are
+// missing without PSI in the kernel, and there but unreadable where it is
+// built in and turned off, as on Rocky Linux and AlmaLinux without psi=1.
+func (r *Reader) pressure(what string) *float32 {
+	b, err := os.ReadFile(r.path("pressure", what))
+	if err != nil {
+		return nil
+	}
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) == 0 || f[0] != "some" {
+			continue
+		}
+		for _, x := range f[1:] {
+			if v, ok := strings.CutPrefix(x, "avg10="); ok {
+				if n, err := strconv.ParseFloat(v, 32); err == nil && n >= 0 {
+					p := float32(n)
+					return &p
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// number is a file that holds one whole number.
+func (r *Reader) number(elem ...string) *uint64 {
+	b, err := os.ReadFile(r.path(elem...))
+	if err != nil {
+		return nil
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
+// countDir counts a directory's entries, a batch at a time: an engine under
+// load has tens of thousands of files open.
+func countDir(dir string) (uint32, bool) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return 0, false
+	}
+	defer d.Close()
+	var n uint32
+	for {
+		names, err := d.Readdirnames(1024)
+		n += uint32(len(names))
+		if err == io.EOF {
+			return n, true
+		}
+		if err != nil {
+			return 0, false // the engine stopped while it was read
+		}
+	}
+}
+
+// parseOpenFilesLimit reads the soft limit from /proc/<pid>/limits:
+//
+//	Max open files            65536                65536                files
+//
+// It is not ok when there is none.
+func parseOpenFilesLimit(b []byte) (uint32, bool) {
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		rest, ok := strings.CutPrefix(sc.Text(), "Max open files")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(rest)
+		if len(f) == 0 {
+			return 0, false
+		}
+		n, err := strconv.ParseUint(f[0], 10, 32) // "unlimited" fails
+		return uint32(n), err == nil
+	}
+	return 0, false
 }
 
 // parseStat reads the first line of /proc/stat (all CPUs, in clock ticks)

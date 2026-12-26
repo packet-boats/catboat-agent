@@ -21,3 +21,16 @@ func TestFiles(t *testing.T) {
 		}
 	}
 }
+
+// The heartbeat's readings come from /proc: its pressure, connection
+// tracking and the engine's open files, which belong to another user. The
+// unit must leave them readable.
+func TestUnitLeavesProcReadable(t *testing.T) {
+	for _, line := range strings.Split(SystemdUnit, "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch k {
+		case "ProtectProc", "ProcSubset", "PrivateUsers", "User", "DynamicUser", "CapabilityBoundingSet":
+			t.Errorf("%s=%s keeps the Agent from reading other processes in /proc", k, v)
+		}
+	}
+}

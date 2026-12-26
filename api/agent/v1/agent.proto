@@ -1118,6 +1118,23 @@ message HostSystem {
   // ruled out.
   optional double cgroup_cpu_limit_cores = 17;
   optional uint64 cgroup_memory_limit_bytes = 18;
+  // From Agents with host_load. Pressure: the share of the last 10 seconds
+  // in which at least one task waited for the CPU, for memory or for I/O,
+  // 0-100 (the "some" line's avg10 in /proc/pressure). Absent where the
+  // kernel has no pressure information or has it turned off.
+  optional float psi_cpu_some_avg10 = 19;
+  optional float psi_memory_some_avg10 = 20;
+  optional float psi_io_some_avg10 = 21;
+  // Connections the kernel tracks and the most it can track
+  // (nf_conntrack_count and nf_conntrack_max); absent while nf_conntrack is
+  // not loaded.
+  optional uint64 conntrack_count = 22;
+  optional uint64 conntrack_max = 23;
+  // Files and sockets the engine has open and the most it may open (its
+  // soft limit); absent when it is not running, and the limit also when it
+  // has none.
+  optional uint32 engine_open_fds = 24;
+  optional uint32 engine_fd_limit = 25;
 }
 
 // Decommission tells the Agent that its Host was removed from Catboat. The
