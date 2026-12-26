@@ -50,6 +50,11 @@ const (
 	defaultEngineUser = "chantey"
 )
 
+// removedNote is what the Agent of a removed Host logs before it stops. It
+// names the Agent by its full path: a root shell from sudo -i on Rocky Linux
+// and AlmaLinux has no /usr/local/bin in its PATH.
+var removedNote = "this Host was removed from Catboat and the Agent does not start again; run " + uninstall.Binary + " uninstall as root to remove it"
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -150,7 +155,7 @@ func main() {
 				os.Exit(2)
 			}
 			if _, err := ensureUser(*engineUser); err != nil {
-				log.Warn("the engine runs as root: its system user is missing and could not be created here; run catboat-agent enroll as root, or create it with useradd --system (adduser -S on Alpine)",
+				log.Warn("the engine runs as root: its system user is missing and could not be created here; run "+uninstall.Binary+" enroll as root, or create it with useradd --system (adduser -S on Alpine)",
 					"user", *engineUser, "err", err)
 				*engineUser = ""
 			} else {
@@ -193,7 +198,7 @@ func main() {
 			handOver(log, h.Binary)
 		}
 		if errors.Is(err, control.ErrDecommissioned) {
-			log.Warn("this Host was removed from Catboat and the Agent does not start again; run catboat-agent uninstall as root to remove it")
+			log.Warn(removedNote)
 			// A service manager would start the Agent again as soon as
 			// it exits, so it stops the service and waits to be stopped,
 			// for a minute at most.

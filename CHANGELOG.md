@@ -2,6 +2,12 @@
 
 What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) were for Packet Boats' own testing and were not published. From 1.1 on, test versions such as 1.1.0-alpha.1 are published as pre-releases.
 
+## Unreleased
+
+### Changed
+
+- The commands the Agent suggests name it by its full path, `/usr/local/bin/catboat-agent`: `uninstall` when its Host was removed, `enroll` when it isn't enrolled or the engine's system user is missing. A root shell from `sudo -i` on Rocky Linux and AlmaLinux has no `/usr/local/bin` in its PATH, so the short name wasn't found there.
+
 ## 1.1.0-alpha.1
 
 The first test version of 1.1, published as a pre-release. `catboat-server` 1.1.0-alpha.1 offers it to each Host (`catboatctl hosts upgrade`). A Host that goes back to a 1.0.x control plane keeps it and its routes and usage go on, while the control plane reports `agent_newer` until `catboatctl hosts rollback-agent` puts back the Agent it ships.

@@ -44,6 +44,7 @@ import (
 	"github.com/packet-boats/catboat-agent/internal/sources"
 	"github.com/packet-boats/catboat-agent/internal/state"
 	"github.com/packet-boats/catboat-agent/internal/sysstat"
+	"github.com/packet-boats/catboat-agent/internal/uninstall"
 	"github.com/packet-boats/catboat-agent/internal/usage"
 )
 
@@ -157,7 +158,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.ids = identity.Store{Dir: a.StateDir}
 	enr, err := a.dir.LoadEnrollment()
 	if err != nil {
-		return fmt.Errorf("not enrolled (run catboat-agent enroll first): %w", err)
+		return fmt.Errorf("not enrolled (run %s enroll first): %w", uninstall.Binary, err)
 	}
 	a.enr = enr
 	if a.ca, err = a.ids.CA(); err != nil {

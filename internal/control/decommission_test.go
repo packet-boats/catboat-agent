@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,9 +61,16 @@ func TestDecommission(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(a.StateDir, "enrollment.json")); err != nil {
 		t.Fatalf("another Host's removal deleted state: %v", err)
 	}
+	var logs strings.Builder
+	a.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	d := decommission("h1")
 	if d.Result != agentv1.Result_RESULT_OK || d.HostId != "h1" || !d.UsageReported || !a.removed.Load() {
 		t.Fatalf("removal: %v", d)
+	}
+	// The Agent is named by its full path: a root shell from sudo -i on
+	// Rocky Linux and AlmaLinux has no /usr/local/bin in its PATH.
+	if !strings.Contains(logs.String(), "run /usr/local/bin/catboat-agent uninstall to remove the Agent itself") {
+		t.Errorf("log: %s", logs.String())
 	}
 	left, _ := os.ReadDir(a.StateDir)
 	if len(left) != 1 || left[0].Name() != Marker {
@@ -110,5 +118,15 @@ func TestRefusedAsRemoved(t *testing.T) {
 		if got := refusedAsRemoved(c.err); got != c.want {
 			t.Errorf("%v: %v, want %v", c.err, got, c.want)
 		}
+	}
+}
+
+// An Agent that was never enrolled says how to enroll it, by the Agent's
+// full path.
+func TestRunNotEnrolled(t *testing.T) {
+	a := &Agent{StateDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
+	err := a.Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "not enrolled (run /usr/local/bin/catboat-agent enroll first)") {
+		t.Fatalf("Run: %v", err)
 	}
 }

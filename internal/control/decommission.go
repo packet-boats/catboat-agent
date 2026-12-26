@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	agentv1 "github.com/packet-boats/catboat-agent/api/agent/v1"
+	"github.com/packet-boats/catboat-agent/internal/uninstall"
 )
 
 // ErrDecommissioned is what Run returns once the Host was removed from
@@ -115,6 +116,6 @@ func (a *Agent) cleanup() error {
 	if len(failed) > 0 {
 		return fmt.Errorf("could not delete %s", strings.Join(failed, ", "))
 	}
-	a.Log.Info("deleted what Catboat put on this Host; run catboat-agent uninstall to remove the Agent itself", "state_dir", a.StateDir)
+	a.Log.Info("deleted what Catboat put on this Host; run "+uninstall.Binary+" uninstall to remove the Agent itself", "state_dir", a.StateDir)
 	return nil
 }
