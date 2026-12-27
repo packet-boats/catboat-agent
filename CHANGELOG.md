@@ -2,7 +2,9 @@
 
 What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) were for Packet Boats' own testing and were not published. From 1.1 on, test versions such as 1.1.0-alpha.1 are published as pre-releases.
 
-## Unreleased
+## 1.1.0-alpha.2
+
+The second test version of 1.1, published as a pre-release. `catboat-server` 1.1.0-alpha.2 offers it to each Host (`catboatctl hosts upgrade`). A Host that goes back to a 1.1.0-alpha.1 or 1.0.x control plane keeps it and its routes and usage go on, while the control plane reports `agent_newer` until `catboatctl hosts rollback-agent` puts back the Agent it ships.
 
 ### Added
 
