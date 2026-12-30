@@ -715,12 +715,36 @@ func (d *Driver) Resync(ctx context.Context) error {
 	if err != nil {
 		users = usersOf(v.Release)
 	}
-	for _, in := range v.Release.ManagedInbounds {
-		if err := d.syncInbound(ctx, v, in, users[in.InboundTag]); err != nil {
-			return err
+	_, err = d.syncInbounds(ctx, v, v.Release.ManagedInbounds, users)
+	return err
+}
+
+// afterFailure is how long the inbounds after one that failed have together:
+// with an engine that doesn't answer, each would hold up the Agent's other
+// commands for as long as a request may take.
+const afterFailure = 15 * time.Second
+
+// syncInbounds runs syncInbound for each of the inbounds, with its users by
+// tag. One that fails doesn't keep the others from theirs: a device that has
+// to go leaves every inbound it can. It returns the tags of those that
+// failed, and an error that names each. The caller holds ssmMu.
+func (d *Driver) syncInbounds(ctx context.Context, v View, ins []ManagedInbound, users map[string]map[string]string) ([]string, error) {
+	var failed []string
+	var errs []error
+	for _, in := range ins {
+		err := d.syncInbound(ctx, v, in, users[in.InboundTag])
+		if err == nil {
+			continue
 		}
+		if len(errs) == 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, afterFailure)
+			defer cancel()
+		}
+		failed = append(failed, in.InboundTag)
+		errs = append(errs, fmt.Errorf("%s: %w", in.InboundTag, err))
 	}
-	return nil
+	return failed, errors.Join(errs...)
 }
 
 // holdTag is the route tag of a held user. No route rule names it, so the
@@ -1012,7 +1036,8 @@ func (d *Driver) SetUser(ctx context.Context, c UserChange) error {
 }
 
 // SyncUsers replaces the users of the given managed inbounds on the running
-// release and remembers them for the next engine start.
+// release and remembers them for the next engine start. When some inbounds
+// fail, the others have their users, and the error names those that failed.
 func (d *Driver) SyncUsers(ctx context.Context, want map[string]map[string]string) error {
 	d.ssmMu.Lock()
 	defer d.ssmMu.Unlock()
@@ -1024,30 +1049,34 @@ func (d *Driver) SyncUsers(ctx context.Context, want map[string]map[string]strin
 	if err != nil {
 		users = usersOf(v.Release)
 	}
-	var missing []string
-	for tag, set := range want {
-		found := false
-		for _, in := range v.Release.ManagedInbounds {
-			if in.InboundTag != tag {
-				continue
-			}
-			found = true
-			users[tag] = set
-			if err := d.syncInbound(ctx, v, in, set); err != nil {
-				return err
-			}
-		}
-		if !found {
-			missing = append(missing, tag)
+	var ins []ManagedInbound
+	missing := maps.Clone(want)
+	for _, in := range v.Release.ManagedInbounds {
+		if _, ok := want[in.InboundTag]; ok {
+			ins = append(ins, in)
+			delete(missing, in.InboundTag)
 		}
 	}
-	if err := d.saveUsers(users); err != nil {
-		return err
+	failed, err := d.syncInbounds(ctx, v, ins, want)
+	for _, in := range ins {
+		set := want[in.InboundTag]
+		if slices.Contains(failed, in.InboundTag) {
+			// The next engine start adds every user remembered, or fails. So
+			// this inbound keeps those it had that may stay, and neither one
+			// that has to go nor a key the engine may have refused.
+			had := users[in.InboundTag]
+			set = maps.Clone(set)
+			maps.DeleteFunc(set, func(name, key string) bool { return had[name] != key })
+		}
+		users[in.InboundTag] = set
+	}
+	if serr := d.saveUsers(users); serr != nil {
+		return errors.Join(err, serr)
 	}
 	if len(missing) > 0 {
-		return &StepError{Code: "inbound_not_running", Detail: strings.Join(missing, ",")}
+		return errors.Join(err, &StepError{Code: "inbound_not_running", Detail: strings.Join(slices.Sorted(maps.Keys(missing)), ",")})
 	}
-	return nil
+	return err
 }
 
 // restart stops the engine, starts it with rel and re-adds the managed users

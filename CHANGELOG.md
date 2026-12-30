@@ -2,6 +2,12 @@
 
 What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) were for Packet Boats' own testing and were not published. From 1.1 on, test versions such as 1.1.0-alpha.1 are published as pre-releases.
 
+## Unreleased
+
+### Fixed
+
+- An entry on which the engine fails no longer keeps the Host's other entries from a change to their devices. The Agent stopped at the first entry that failed, so a device that was revoked kept its access on the entries after it, whatever protocol they use. Now every other entry gets its devices, and the answer to the control plane names each entry that failed. After an engine restart, an entry that failed has the devices it had before, without those that were taken off.
+
 ## 1.1.0-beta.2
 
 The third test version of 1.1, published as a pre-release. It replaces 1.1.0-beta.1, which was tagged but never published. `catboat-server` 1.1.0-beta.2 offers it to each Host (`catboatctl hosts upgrade`), and works with Hosts still on 1.1.0-alpha.2. A Host that goes back to an earlier control plane keeps it and its routes and usage go on, while the control plane reports `agent_newer` until `catboatctl hosts rollback-agent` puts back the Agent it ships.
