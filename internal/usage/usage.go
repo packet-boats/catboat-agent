@@ -67,6 +67,7 @@ type Service struct {
 	pending  map[string]int64     // credential -> quota bytes seen in connection events since its last SSM reading
 	readAt   map[string]time.Time // credential -> when its last SSM reading was taken
 	blocked  map[string]string
+	failedAt time.Time // when the engine last failed to take the local policy; zero once it took it
 	kickc    chan struct{}
 	queued   chan struct{}
 	lowAsked map[string]lowAsk

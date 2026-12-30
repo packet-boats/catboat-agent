@@ -7,6 +7,7 @@ What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alph
 ### Fixed
 
 - An entry on which the engine fails no longer keeps the Host's other entries from a change to their devices. The Agent stopped at the first entry that failed, so a device that was revoked kept its access on the entries after it, whatever protocol they use. Now every other entry gets its devices, and the answer to the control plane names each entry that failed. After an engine restart, an entry that failed has the devices it had before, without those that were taken off.
+- What the Agent decides by itself, such as ending a device's access when it expires or its quota runs out, is applied again every 30 seconds until the engine takes it. When the engine failed just then, the device went on until something else changed.
 
 ## 1.1.0-beta.2
 

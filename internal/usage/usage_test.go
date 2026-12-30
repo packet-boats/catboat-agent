@@ -5,6 +5,7 @@ package usage
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -20,11 +21,19 @@ import (
 
 type fakeEngine struct {
 	resyncs int
+	fails   int // how many of the next resyncs fail
 	view    singbox.View
 }
 
 func (f *fakeEngine) WithSSM(fn func(v singbox.View) error) error { return fn(f.view) }
-func (f *fakeEngine) Resync(context.Context) error                { f.resyncs++; return nil }
+func (f *fakeEngine) Resync(context.Context) error {
+	f.resyncs++
+	if f.fails > 0 {
+		f.fails--
+		return errors.New("in-1: ssm GET /users: 500")
+	}
+	return nil
+}
 
 func newService(t *testing.T) (*Service, *fakeEngine) {
 	dir := t.TempDir()
@@ -198,6 +207,31 @@ func TestBaseCountsPendingOnce(t *testing.T) {
 // A slice that runs low is re-cut before it runs out: the Agent asks again
 // every second while the device keeps using it, not once per 15 seconds, and
 // a device that barely moves does not ask every second.
+// When the engine doesn't take the local policy, it is applied again until
+// it does: a device that expired doesn't go on until something else changes.
+func TestPolicyAppliedAgain(t *testing.T) {
+	defer func(d time.Duration) { policyRetry = d }(policyRetry)
+	policyRetry = 50 * time.Millisecond
+	s, e := newService(t)
+	s.SetUsers([]*agentv1.ManagedInbound{{InboundTag: "in-1", RouteInstanceId: "r1", Ingress: true,
+		Users: []*agentv1.ManagedUser{{Name: "dev", UserPsk: "k", ExpiresAt: timestamppb.New(time.Now().Add(20 * time.Millisecond))}}}})
+	e.fails = 2
+	time.Sleep(30 * time.Millisecond)
+	ctx := context.Background()
+	s.enforce(ctx)
+	s.enforce(ctx) // too soon
+	if s.blocked["dev"] != "expired" || e.resyncs != 1 {
+		t.Fatalf("blocked %v, applied %d times, want once", s.blocked, e.resyncs)
+	}
+	for range 3 {
+		time.Sleep(60 * time.Millisecond)
+		s.enforce(ctx)
+	}
+	if e.resyncs != 3 {
+		t.Errorf("applied %d times, want two that fail and one", e.resyncs)
+	}
+}
+
 func TestLowAskPacing(t *testing.T) {
 	s, _ := newService(t)
 	t0 := time.Now()

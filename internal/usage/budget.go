@@ -227,6 +227,10 @@ func (s *Service) eventBytes(cred, route string, raw int64, from, to time.Time) 
 	}
 }
 
+// policyRetry is how long after the engine failed to take the local policy
+// it is applied again.
+var policyRetry = 30 * time.Second
+
 // enforce re-evaluates the local policy and applies a change to the running
 // users at once, and ends the graces of previous keys that ran out.
 func (s *Service) enforce(ctx context.Context) {
@@ -277,11 +281,17 @@ func (s *Service) enforce(ctx context.Context) {
 		s.save()
 	}
 	fn := s.statusFn
+	again := !s.failedAt.IsZero() && time.Since(s.failedAt) >= policyRetry
 	s.mu.Unlock()
-	if changed {
+	if changed || again {
+		failed := time.Time{}
 		if err := s.engine.Resync(ctx); err != nil {
-			s.Log.Warn("could not apply the local policy to the engine", "err", err)
+			s.Log.Warn("could not apply the local policy to the engine; trying again", "in", policyRetry, "err", err)
+			failed = time.Now()
 		}
+		s.mu.Lock()
+		s.failedAt = failed
+		s.mu.Unlock()
 	}
 	s.closeEnded(ctx)
 	if (changed || low) && fn != nil {
