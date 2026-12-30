@@ -2,19 +2,14 @@
 
 What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) were for Packet Boats' own testing and were not published. From 1.1 on, test versions such as 1.1.0-alpha.1 are published as pre-releases.
 
-## Unreleased
+## 1.1.0-beta.3
+
+The third test version of 1.1, published as a pre-release. It replaces 1.1.0-beta.1 and 1.1.0-beta.2, which were tagged but never published. `catboat-server` 1.1.0-beta.3 offers it to each Host (`catboatctl hosts upgrade`), and works with Hosts still on 1.1.0-alpha.2. A Host that goes back to an earlier control plane keeps it and its routes and usage go on, while the control plane reports `agent_newer` until `catboatctl hosts rollback-agent` puts back the Agent it ships.
 
 ### Fixed
 
 - An entry on which the engine fails no longer keeps the Host's other entries from a change to their devices. The Agent stopped at the first entry that failed, so a device that was revoked kept its access on the entries after it, whatever protocol they use. Now every other entry gets its devices, and the answer to the control plane names each entry that failed. After an engine restart, an entry that failed has the devices it had before, without those that were taken off.
 - What the Agent decides by itself, such as ending a device's access when it expires or its quota runs out, is applied again every 30 seconds until the engine takes it. When the engine failed just then, the device went on until something else changed.
-
-## 1.1.0-beta.2
-
-The third test version of 1.1, published as a pre-release. It replaces 1.1.0-beta.1, which was tagged but never published. `catboat-server` 1.1.0-beta.2 offers it to each Host (`catboatctl hosts upgrade`), and works with Hosts still on 1.1.0-alpha.2. A Host that goes back to an earlier control plane keeps it and its routes and usage go on, while the control plane reports `agent_newer` until `catboatctl hosts rollback-agent` puts back the Agent it ships.
-
-### Fixed
-
 - After a routine key rotation, a device's old key works on each of the device's entries at a Host until the grace ends, 24 hours at most. When its credentials there differ, as on Hysteria2 and VLESS entries or on Shadowsocks 2022 and Hysteria2 ones, the old key stopped at once on all but one entry, and the device's open connections were closed on all of them, again with each user set the control plane sent during the grace. Shared listeners were not affected. After the update, an old key that stopped too early works again for the rest of its grace.
 - A clock set back just as the Agent plans its next usage reading no longer delays that reading by the size of the step.
 
