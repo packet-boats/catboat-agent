@@ -150,7 +150,13 @@ type meta struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	MaxIPs    uint32     `json:"max_ips,omitempty"`
 	V6Prefix  uint32     `json:"ipv6_prefix,omitempty"` // max_ips counts IPv6 sources by this prefix; 0 is 64
-	Previous  *grace     `json:"previous,omitempty"`    // the previous key after a routine rotation
+	// Graces are the previous keys after a routine rotation, by inbound
+	// tag, on inbounds other than shared listeners.
+	Graces map[string]*grace `json:"graces,omitempty"`
+	// Previous is the one grace per device that Agents up to 1.1.0-beta.1
+	// kept, whichever inbound it was for. The next user set moves it to
+	// Graces (settlePrevious).
+	Previous *grace `json:"previous,omitempty"`
 	// Listeners are the previous credentials on shared listeners, by
 	// listener tag and route instance.
 	Listeners map[string]map[string]*grace `json:"listeners,omitempty"`
@@ -582,6 +588,7 @@ func (s *Service) Started(v singbox.View) {
 func (s *Service) SetUsers(inbounds []*agentv1.ManagedInbound) {
 	s.mu.Lock()
 	now := clock.Now()
+	previous := map[string]bool{} // see settlePrevious
 	for _, in := range inbounds {
 		for _, u := range in.Users {
 			m := meta{MaxIPs: u.MaxIps, V6Prefix: u.Ipv6SourcePrefix}
@@ -590,18 +597,20 @@ func (s *Service) SetUsers(inbounds []*agentv1.ManagedInbound) {
 				m.ExpiresAt = &t
 			}
 			// An inbound speaks for its own graces: a shared listener for
-			// its routes, the others for the device's key.
+			// its routes, the others for the device's key on them.
 			was := s.st.Users[u.Name]
-			m.Previous, m.Listeners = was.Previous, was.Listeners
+			m.Graces, m.Previous, m.Listeners = was.Graces, was.Previous, was.Listeners
 			switch {
 			case in.Ingress && len(in.ListenerRoutes) > 0:
 				s.setPreviousListener(u.Name, in.InboundTag, u.Previous, &m, now)
 			case in.Ingress:
-				s.setPrevious(u.Name, u.Previous, &m, now)
+				s.setPrevious(u.Name, in.InboundTag, u.Previous, &m, now)
+				previous[u.Name] = previous[u.Name] || m.Graces[in.InboundTag] != nil
 			}
 			s.st.Users[u.Name] = m
 		}
 	}
+	s.settlePrevious(previous)
 	s.blocked = s.computeBlocked(clock.Now())
 	s.save()
 	s.mu.Unlock()

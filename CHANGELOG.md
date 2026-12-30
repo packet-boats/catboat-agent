@@ -2,6 +2,12 @@
 
 What changed in `catboat-agent`, newest first. Pre-releases before 1.0.0 (`-alpha.N`, `-beta.N`, `-rc.N`) were for Packet Boats' own testing and were not published. From 1.1 on, test versions such as 1.1.0-alpha.1 are published as pre-releases.
 
+## Unreleased
+
+### Fixed
+
+- After a routine key rotation, a device's old key works on each of the device's entries at a Host until the grace ends. When its credentials there differ, as on Hysteria2 and VLESS entries or on Shadowsocks 2022 and Hysteria2 ones, the old key stopped at once on all but one entry, and the device's open connections were closed on all of them, again with each user set the control plane sent during the grace. Shared listeners were not affected. After the update, an old key that stopped too early works again for the rest of its grace.
+
 ## 1.1.0-beta.1
 
 The third test version of 1.1, published as a pre-release. It has the same code as 1.1.0-alpha.2: nothing in the Agent has changed since. `catboat-server` 1.1.0-beta.1 offers it to each Host (`catboatctl hosts upgrade`), and works with Hosts still on 1.1.0-alpha.2. A Host that goes back to an earlier control plane keeps it and its routes and usage go on, while the control plane reports `agent_newer` until `catboatctl hosts rollback-agent` puts back the Agent it ships.

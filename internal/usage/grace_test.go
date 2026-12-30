@@ -174,7 +174,7 @@ func TestPreviousKeyEnds(t *testing.T) {
 	}
 	// The grace runs out.
 	s2.mu.Lock()
-	s2.st.Users["dev"].Previous.Until = time.Now().Add(-time.Millisecond)
+	s2.st.Users["dev"].Graces["in-1"].Until = time.Now().Add(-time.Millisecond)
 	s2.mu.Unlock()
 	s2.enforce(ctx)
 	if e2.resyncs != 1 {
