@@ -204,9 +204,6 @@ func TestBaseCountsPendingOnce(t *testing.T) {
 	}
 }
 
-// A slice that runs low is re-cut before it runs out: the Agent asks again
-// every second while the device keeps using it, not once per 15 seconds, and
-// a device that barely moves does not ask every second.
 // When the engine doesn't take the local policy, it is applied again until
 // it does: a device that expired doesn't go on until something else changes.
 func TestPolicyAppliedAgain(t *testing.T) {
@@ -232,6 +229,9 @@ func TestPolicyAppliedAgain(t *testing.T) {
 	}
 }
 
+// A slice that runs low is re-cut before it runs out: the Agent asks again
+// every second while the device keeps using it, not once per 15 seconds, and
+// a device that barely moves does not ask every second.
 func TestLowAskPacing(t *testing.T) {
 	s, _ := newService(t)
 	t0 := time.Now()
