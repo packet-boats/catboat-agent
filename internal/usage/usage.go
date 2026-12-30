@@ -287,11 +287,9 @@ func (s *Service) Run(ctx context.Context) {
 		if !boundary.After(next) && boundary.After(now.Add(-Interval)) {
 			at, isBoundary = boundary, true
 		}
-		wait := time.Until(time.Now().Add(at.Sub(clock.Now())))
-		if wait < 0 {
-			wait = 0
-		}
-		timer := time.NewTimer(wait)
+		// From the same now that next was checked against: a clock set back
+		// between two readings of it would make this wait as long as the step.
+		timer := time.NewTimer(max(at.Sub(now), 0))
 	inner:
 		for {
 			select {
